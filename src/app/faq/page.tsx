@@ -27,8 +27,8 @@ export default function FaqPage() {
         : 'Standard courier shipping charges configured in our delivery schedule apply at checkout.',
     },
     {
-      q: `How does Free Local Store Pickup within ${radius} KM work?`,
-      a: `During checkout, you may optionally grant browser location permission. If your straight-line Haversine distance from our store is ${radius} KM or less, Free Local Store Pickup appears as an option. You can still choose courier delivery if you prefer.`,
+      q: `How does In-Store Self Collection within ${radius} KM work?`,
+      a: `During checkout, you may optionally grant browser location permission. If your straight-line Haversine distance from our store is ${radius} KM or less, In-Store Self Collection appears as an option so you can visit our Tenkasi store directly to collect your order. You can still choose courier delivery if you prefer.`,
     },
     {
       q: 'What happens if I deny browser location permission?',
@@ -44,7 +44,7 @@ export default function FaqPage() {
     <PolicyPageLayout
       badge="HELP CENTER"
       title="Frequently Asked Questions"
-      subtitle="Answers about PIN-code delivery checks, local store pickup, shipping charges, and order tracking."
+      subtitle="Answers about PIN-code delivery checks, in-store self collection, shipping charges, and order tracking."
     >
       <div className="space-y-4">
         {faqs.map((item, idx) => (

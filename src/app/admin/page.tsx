@@ -10,7 +10,8 @@ import { AdminStorePickupManager } from '@/components/admin/AdminStorePickupMana
 import { AdminThemeHeroManager } from '@/components/admin/AdminThemeHeroManager';
 import { AdminShipmentModal } from '@/components/admin/AdminShipmentModal';
 import { apiRequest } from '@/lib/apiClient';
-import { Product, Category, Coupon, Banner, Order, ReviewStatus } from '@/types';
+import { getAutoPaymentBadge, getAutoRefundChannelShortLabel, isManualRefundState } from '@/lib/orderStatus';
+import { Product, Category, Banner, Order, ReviewStatus } from '@/types';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { uploadImageToStorage } from '@/lib/storage';
 import {
@@ -18,7 +19,6 @@ import {
   Package,
   ShoppingBag,
   Users,
-  Tag,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
@@ -46,7 +46,9 @@ import {
   MapPin,
   CreditCard,
   Images,
-  Palette
+  Palette,
+  PhoneCall,
+  RotateCcw
 } from 'lucide-react';
 
 export default function AdminPage() {
@@ -60,9 +62,6 @@ export default function AdminPage() {
     updateCategory, 
     deleteCategory, 
     updateOrderStatus, 
-    coupons, 
-    addCoupon, 
-    deleteCoupon, 
     banners, 
     updateBanner,
     addBanner,
@@ -84,13 +83,46 @@ export default function AdminPage() {
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<
-    'analytics' | 'theme' | 'products' | 'orders' | 'shipping' | 'pickup' | 'categories' | 'coupons' | 'banners' | 'reviews' | 'media'
+    'analytics' | 'theme' | 'products' | 'orders' | 'shipping' | 'pickup' | 'categories' | 'banners' | 'reviews' | 'media'
   >('analytics');
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
   const [selectedShipmentOrder, setSelectedShipmentOrder] = useState<Order | null>(null);
+  const [refundModalOrder, setRefundModalOrder] = useState<Order | null>(null);
+  const [refundAmountInput, setRefundAmountInput] = useState('');
+  const [refundReasonInput, setRefundReasonInput] = useState('');
+  const [refundReferenceInput, setRefundReferenceInput] = useState('');
+  const [refundModeInput, setRefundModeInput] = useState<'gateway' | 'manual_gpay' | 'manual_cash' | 'manual_bank'>('gateway');
+  const [confirmWithoutReceipt, setConfirmWithoutReceipt] = useState(false);
+  const [isSubmittingRefund, setIsSubmittingRefund] = useState(false);
+  const [syncingRefundOrderId, setSyncingRefundOrderId] = useState<string | null>(null);
+  const [stoppingCashfreeOrderId, setStoppingCashfreeOrderId] = useState<string | null>(null);
+
+  // Return Review & Photo Preview Modals
+  const [returnReviewOrder, setReturnReviewOrder] = useState<Order | null>(null);
+  const [returnReviewAction, setReturnReviewAction] = useState<'approve' | 'reject' | 'mark_received'>('approve');
+  const [returnAdminNoteInput, setReturnAdminNoteInput] = useState('');
+  const [isSubmittingReturnReview, setIsSubmittingReturnReview] = useState(false);
+  const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<{
-    razorpay: { active: boolean; message: string; missingKeys: string[] };
-    cashfree: { active: boolean; message: string; missingKeys: string[] };
+    razorpay: { active: boolean; message: string; missingKeys: string[]; publicConfig?: { keyId?: string } };
+    cashfree: { active: boolean; message: string; missingKeys: string[]; publicConfig?: { environment?: string } };
+  } | null>(null);
+  const [prodReadiness, setProdReadiness] = useState<{
+    cashfree: {
+      environment: 'sandbox' | 'production';
+      configured: boolean;
+      keyModeMatchesEnvironment: boolean;
+      mismatchReason: string | null;
+      hasDistinctWebhookSecret: boolean;
+      webhookVerificationReady: boolean;
+      active: boolean;
+    };
+    siteUrl: string;
+    httpsSiteUrl: boolean;
+    webhookUrl: string;
+    serviceRoleConfigured: boolean;
+    resendConfigured: boolean;
+    resendFromEmail: string;
   } | null>(null);
   
   // Product Search & Filter
@@ -109,16 +141,16 @@ export default function AdminPage() {
   const [prodDescription, setProdDescription] = useState('');
   const [prodFabric, setProdFabric] = useState('');
   const [prodCategory, setProdCategory] = useState('t-shirts');
-  const [prodPrice, setProdPrice] = useState(1499);
-  const [prodOriginalPrice, setProdOriginalPrice] = useState(2499);
-  const [prodDiscount, setProdDiscount] = useState(40);
-  const [prodStock, setProdStock] = useState(25);
+  const [prodPrice, setProdPrice] = useState('1499');
+  const [prodOriginalPrice, setProdOriginalPrice] = useState('2499');
+  const [prodStock, setProdStock] = useState('25');
   const [prodImages, setProdImages] = useState<string>('');
   const [prodSizes, setProdSizes] = useState<string>('S, M, L, XL');
   const [prodIsNew, setProdIsNew] = useState(true);
   const [prodIsBestSeller, setProdIsBestSeller] = useState(false);
   const [prodIsFeatured, setProdIsFeatured] = useState(true);
   const [isUploadingImages, setIsUploadingImages] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
 
   // Banner Modal
   const [isBannerModalOpen, setIsBannerModalOpen] = useState(false);
@@ -173,15 +205,6 @@ export default function AdminPage() {
   const [newCatIsActive, setNewCatIsActive] = useState(true);
   const [isUploadingCategoryImage, setIsUploadingCategoryImage] = useState(false);
   const [catPreviewError, setCatPreviewError] = useState(false);
-
-  // Coupon Form
-  const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
-  const [couponCode, setCouponCode] = useState('');
-  const [couponType, setCouponType] = useState<'percentage' | 'fixed'>('percentage');
-  const [couponValue, setCouponValue] = useState(15);
-  const [couponMinSpend, setCouponMinSpend] = useState(999);
-  const [couponDesc, setCouponDesc] = useState('');
-  const [couponExpiry, setCouponExpiry] = useState('2027-12-31');
 
   const handleProductImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -426,10 +449,9 @@ export default function AdminPage() {
     setProdDescription(p.description);
     setProdFabric(p.fabric);
     setProdCategory(p.category);
-    setProdPrice(p.price);
-    setProdOriginalPrice(p.originalPrice || 0);
-    setProdDiscount(p.discountPercentage || 0);
-    setProdStock(p.stock);
+    setProdPrice(String(p.price ?? ''));
+    setProdOriginalPrice(p.originalPrice ? String(p.originalPrice) : '');
+    setProdStock(String(p.stock ?? 0));
     setProdImages(p.images.join(', '));
     setProdSizes(p.sizes.join(', '));
     setProdIsNew(p.isNew || false);
@@ -445,10 +467,9 @@ export default function AdminPage() {
     setProdDescription('');
     setProdFabric('100% Cotton');
     setProdCategory(categories[0]?.slug || 't-shirts');
-    setProdPrice(1499);
-    setProdOriginalPrice(2499);
-    setProdDiscount(40);
-    setProdStock(25);
+    setProdPrice('1499');
+    setProdOriginalPrice('2499');
+    setProdStock('25');
     setProdImages('');
     setProdSizes('S, M, L, XL');
     setProdIsNew(true);
@@ -457,67 +478,104 @@ export default function AdminPage() {
     setIsProductModalOpen(true);
   };
 
-  const handleSaveProduct = (e: React.FormEvent) => {
+  const parsedPricePreview = Number(prodPrice);
+  const parsedOriginalPricePreview = prodOriginalPrice.trim() ? Number(prodOriginalPrice) : 0;
+  const computedDiscountPreview =
+    Number.isFinite(parsedPricePreview) &&
+    parsedPricePreview > 0 &&
+    Number.isFinite(parsedOriginalPricePreview) &&
+    parsedOriginalPricePreview > parsedPricePreview
+      ? Math.round(((parsedOriginalPricePreview - parsedPricePreview) / parsedOriginalPricePreview) * 100)
+      : 0;
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prodName || !prodCategory || !prodPrice) {
-      showToast('Please fill out required product fields', 'error');
+    if (isSavingProduct) return;
+
+    const numericPrice = Number(prodPrice);
+    const numericOriginal = prodOriginalPrice.trim() ? Number(prodOriginalPrice) : undefined;
+    const numericStock = prodStock.trim() ? Math.max(0, Math.floor(Number(prodStock))) : 0;
+
+    if (!prodName.trim() || !prodCategory || !Number.isFinite(numericPrice) || numericPrice <= 0) {
+      showToast('Please enter a valid garment name, category, and selling price above ₹0', 'error');
       return;
     }
+
+    if (numericOriginal !== undefined && (!Number.isFinite(numericOriginal) || numericOriginal < 0)) {
+      showToast('Original MRP must be a valid positive number', 'error');
+      return;
+    }
+
+    const validOriginal =
+      numericOriginal && numericOriginal > 0 ? numericOriginal : undefined;
+    const discountPercentage =
+      validOriginal && validOriginal > numericPrice
+        ? Math.round(((validOriginal - numericPrice) / validOriginal) * 100)
+        : 0;
 
     const imageArray = prodImages.split(',').map((img) => img.trim()).filter(Boolean);
     const sizeArray = prodSizes.split(',').map((s) => s.trim()).filter(Boolean);
     const slug = prodSlug.trim() || prodName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
-    if (editingProductId) {
-      updateProduct(editingProductId, {
-        name: prodName,
-        slug,
-        description: prodDescription,
-        fabric: prodFabric,
-        category: prodCategory,
-        price: Number(prodPrice),
-        originalPrice: Number(prodOriginalPrice),
-        discountPercentage: Number(prodDiscount),
-        stock: Number(prodStock),
-        images: imageArray.length > 0 ? imageArray : ['https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=800&q=80'],
-        sizes: sizeArray.length > 0 ? sizeArray : ['M', 'L'],
-        isNew: prodIsNew,
-        isBestSeller: prodIsBestSeller,
-        isFeatured: prodIsFeatured,
-      });
-    } else {
-      addProduct({
-        name: prodName,
-        slug,
-        description: prodDescription,
-        details: [
-          `${prodFabric} construction`,
-          'Signature bespoke cut',
-          'Reinforced stitching throughout',
-          'Dry clean or gentle cycle',
-        ],
-        fabric: prodFabric,
-        category: prodCategory,
-        price: Number(prodPrice),
-        originalPrice: Number(prodOriginalPrice),
-        discountPercentage: Number(prodDiscount),
-        images: imageArray.length > 0 ? imageArray : ['https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=800&q=80'],
-        sizes: sizeArray.length > 0 ? sizeArray : ['S', 'M', 'L', 'XL'],
-        colors: [
-          { name: 'Onyx Black', hex: '#111111' },
-          { name: 'Pure White', hex: '#FFFFFF' },
-          { name: 'Crimson Red', hex: '#E50914' },
-        ],
-        stock: Number(prodStock),
-        rating: 0,
-        reviewCount: 0,
-        isNew: prodIsNew,
-        isBestSeller: prodIsBestSeller,
-        isFeatured: prodIsFeatured,
-      });
-    }
+    setIsSavingProduct(true);
+    try {
+      let savedOk = false;
+      if (editingProductId) {
+        savedOk = await updateProduct(editingProductId, {
+          name: prodName.trim(),
+          slug,
+          description: prodDescription,
+          fabric: prodFabric,
+          category: prodCategory,
+          price: numericPrice,
+          originalPrice: validOriginal,
+          discountPercentage,
+          stock: numericStock,
+          images: imageArray.length > 0 ? imageArray : ['https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=800&q=80'],
+          sizes: sizeArray.length > 0 ? sizeArray : ['M', 'L'],
+          isNew: prodIsNew,
+          isBestSeller: prodIsBestSeller,
+          isFeatured: prodIsFeatured,
+        });
+      } else {
+        const created = await addProduct({
+          name: prodName.trim(),
+          slug,
+          description: prodDescription,
+          details: [
+            `${prodFabric} construction`,
+            'Signature bespoke cut',
+            'Reinforced stitching throughout',
+            'Dry clean or gentle cycle',
+          ],
+          fabric: prodFabric,
+          category: prodCategory,
+          price: numericPrice,
+          originalPrice: validOriginal,
+          discountPercentage,
+          images: imageArray.length > 0 ? imageArray : ['https://images.unsplash.com/photo-1521572267360-ee0c2909d518?auto=format&fit=crop&w=800&q=80'],
+          sizes: sizeArray.length > 0 ? sizeArray : ['S', 'M', 'L', 'XL'],
+          colors: [
+            { name: 'Onyx Black', hex: '#111111' },
+            { name: 'Pure White', hex: '#FFFFFF' },
+            { name: 'Crimson Red', hex: '#E50914' },
+          ],
+          stock: numericStock,
+          rating: 0,
+          reviewCount: 0,
+          isNew: prodIsNew,
+          isBestSeller: prodIsBestSeller,
+          isFeatured: prodIsFeatured,
+        });
+        savedOk = Boolean(created);
+      }
 
-    setIsProductModalOpen(false);
+      if (savedOk) {
+        setIsProductModalOpen(false);
+      }
+    } finally {
+      setIsSavingProduct(false);
+    }
   };
 
   const handleSaveCategory = (e: React.FormEvent) => {
@@ -566,21 +624,202 @@ export default function AdminPage() {
     setNewCatIsActive(true);
   };
 
-  const handleSaveCoupon = (e: React.FormEvent) => {
+  const handleOpenRefundModal = (
+    order: Order,
+    preferredMode?: 'gateway' | 'manual_gpay' | 'manual_cash' | 'manual_bank'
+  ) => {
+    const isGateway =
+      order.paymentProvider === 'cashfree' ||
+      order.paymentProvider === 'razorpay' ||
+      order.paymentMethod === 'cashfree' ||
+      order.paymentMethod === 'razorpay';
+    setRefundModalOrder(order);
+    setRefundModeInput(preferredMode || (isGateway ? 'gateway' : 'manual_gpay'));
+    setRefundAmountInput(String(order.total));
+    setRefundReferenceInput(order.refundReference || '');
+    setRefundReasonInput(order.returnReason || 'Returned garment verified at store - refund approved');
+    setConfirmWithoutReceipt(false);
+  };
+
+  const handleSubmitRefund = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!couponCode) return;
-    addCoupon({
-      code: couponCode.toUpperCase().trim(),
-      discountType: couponType,
-      discountValue: Number(couponValue),
-      minSpend: Number(couponMinSpend),
-      description: couponDesc || `${couponValue}% OFF for gentlemen clientele`,
-      expiryDate: couponExpiry,
-      isActive: true,
-    });
-    setIsCouponModalOpen(false);
-    setCouponCode('');
-    setCouponDesc('');
+    if (!refundModalOrder || isSubmittingRefund) return;
+
+    const amountInr = Number(refundAmountInput);
+    if (!Number.isFinite(amountInr) || amountInr <= 0 || amountInr > refundModalOrder.total) {
+      showToast(`Refund amount must be between ₹1 and ₹${refundModalOrder.total}`, 'error');
+      return;
+    }
+
+    setIsSubmittingRefund(true);
+    try {
+      const provider =
+        refundModalOrder.paymentProvider === 'razorpay' || refundModalOrder.paymentMethod === 'razorpay'
+          ? 'razorpay'
+          : 'cashfree';
+
+      const res = await apiRequest<{
+        ok?: boolean;
+        order?: Order;
+        refunded?: boolean;
+        refundId?: string;
+        status?: string;
+        message?: string;
+        error?: string;
+      }>('/api/admin/payments/refund', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: refundModalOrder.id,
+          provider,
+          mode: refundModeInput,
+          amountInr,
+          reference: refundReferenceInput.trim(),
+          reason: refundReasonInput.trim() || 'Customer return approved',
+          stopCashfreeRefund: true,
+          confirmWithoutReceipt,
+        }),
+      });
+
+      if (!res.ok || !res.data.ok) {
+        showToast(res.data.error || 'Refund request could not be completed.', 'error');
+        return;
+      }
+
+      if (res.data.order) {
+        const updatedOrder = res.data.order;
+        setAdminOrders((prev) =>
+          prev.map((row) => (row.id === updatedOrder.id ? updatedOrder : row))
+        );
+      }
+
+      const isHold = res.data.status === 'ONHOLD';
+      showToast(
+        res.data.message || `Refund initiated (${res.data.refundId || 'processed'})`,
+        isHold ? 'info' : 'success'
+      );
+      setRefundModalOrder(null);
+    } finally {
+      setIsSubmittingRefund(false);
+    }
+  };
+
+  const handleStopCashfreeRefund = async (order: Order) => {
+    if (stoppingCashfreeOrderId) return;
+    setStoppingCashfreeOrderId(order.id);
+    try {
+      const res = await apiRequest<{
+        ok?: boolean;
+        cancelledOnGateway?: boolean;
+        order?: Order;
+        message?: string;
+        error?: string;
+      }>('/api/admin/payments/refund', {
+        method: 'PUT',
+        body: JSON.stringify({
+          orderId: order.id,
+          remarks: 'Admin stopped pending/on-hold Cashfree refund request',
+        }),
+      });
+
+      if (res.data?.order) {
+        const updatedOrder = res.data.order;
+        setAdminOrders((prev) => prev.map((row) => (row.id === updatedOrder.id ? updatedOrder : row)));
+      }
+
+      if (!res.ok || !res.data.ok) {
+        showToast(
+          res.data.error ||
+            'Cashfree API could not cancel this refund; you can still settle manually via GPay / Cash.',
+          'info'
+        );
+        return;
+      }
+
+      showToast(res.data.message || 'Cashfree refund cancelled cleanly!', 'success');
+    } finally {
+      setStoppingCashfreeOrderId(null);
+    }
+  };
+
+  const handleOpenReturnReview = (
+    order: Order,
+    action: 'approve' | 'reject' | 'mark_received'
+  ) => {
+    setReturnReviewOrder(order);
+    setReturnReviewAction(action);
+    setReturnAdminNoteInput(
+      action === 'approve'
+        ? 'Return approved. Please drop off at our Tenkasi store or send via courier and enter your Return Courier Tracking ID.'
+        : action === 'mark_received'
+        ? 'Returned garment physically received & verified at store.'
+        : ''
+    );
+  };
+
+  const handleSubmitReturnReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnReviewOrder || isSubmittingReturnReview) return;
+    if (returnReviewAction === 'reject' && returnAdminNoteInput.trim().length < 4) {
+      showToast('Please enter a brief rejection reason for the customer.', 'error');
+      return;
+    }
+
+    setIsSubmittingReturnReview(true);
+    try {
+      const res = await apiRequest<{
+        ok?: boolean;
+        order?: Order;
+        message?: string;
+        error?: string;
+      }>('/api/admin/returns', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId: returnReviewOrder.id,
+          action: returnReviewAction,
+          adminNote: returnAdminNoteInput.trim(),
+        }),
+      });
+
+      if (!res.ok || !res.data.ok || !res.data.order) {
+        showToast(res.data.error || 'Could not update return status.', 'error');
+        return;
+      }
+
+      const updatedOrder = res.data.order;
+      setAdminOrders((prev) =>
+        prev.map((row) => (row.id === updatedOrder.id ? updatedOrder : row))
+      );
+      showToast(res.data.message || 'Return status updated!', 'success');
+      setReturnReviewOrder(null);
+    } finally {
+      setIsSubmittingReturnReview(false);
+    }
+  };
+
+  const handleSyncRefundStatus = async (order: Order) => {
+    if (syncingRefundOrderId) return;
+    setSyncingRefundOrderId(order.id);
+    try {
+      const res = await apiRequest<{
+        ok?: boolean;
+        order?: Order;
+        message?: string;
+        error?: string;
+      }>(`/api/admin/payments/refund?orderId=${encodeURIComponent(order.id)}`);
+
+      if (!res.ok || !res.data.ok) {
+        showToast(res.data.error || 'Could not sync refund status from Cashfree.', 'error');
+        return;
+      }
+
+      if (res.data.order) {
+        const synced = res.data.order;
+        setAdminOrders((prev) => prev.map((row) => (row.id === synced.id ? synced : row)));
+      }
+      showToast(res.data.message || 'Refund status synced from Cashfree', 'info');
+    } finally {
+      setSyncingRefundOrderId(null);
+    }
   };
 
   // Analytics Metrics Calculation (real orders data only)
@@ -620,6 +859,7 @@ export default function AdminPage() {
     if (!adminAuthorized) {
       setAdminOrders([]);
       setGatewayStatus(null);
+      setProdReadiness(null);
       return;
     }
     loadAdminOrders();
@@ -628,6 +868,11 @@ export default function AdminPage() {
       .then((r) => r.json())
       .then((d) => {
         if (d?.providers) setGatewayStatus(d.providers);
+      })
+      .catch(() => {});
+    apiRequest<{ isAdmin: boolean; readiness?: typeof prodReadiness }>('/api/admin/session')
+      .then((res) => {
+        if (res.ok && res.data?.readiness) setProdReadiness(res.data.readiness);
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -938,16 +1183,6 @@ export default function AdminPage() {
           </button>
 
           <button
-            onClick={() => setActiveTab('coupons')}
-            className={`px-4 py-2.5 flex items-center gap-2 transition-colors ${
-              activeTab === 'coupons' ? 'bg-brand-black text-white' : 'text-neutral-600 hover:bg-neutral-100'
-            }`}
-          >
-            <Tag className="w-4 h-4 text-brand-red" />
-            <span>Coupons ({coupons.length})</span>
-          </button>
-
-          <button
             onClick={() => setActiveTab('banners')}
             className={`px-4 py-2.5 flex items-center gap-2 transition-colors ${
               activeTab === 'banners' ? 'bg-brand-black text-white' : 'text-neutral-600 hover:bg-neutral-100'
@@ -1127,7 +1362,12 @@ export default function AdminPage() {
                             <span className="text-neutral-400 text-[10px]">{o.customer.email}</span>
                           </td>
                           <td className="p-3 font-bold text-brand-red">{formatPrice(o.total)}</td>
-                          <td className="p-3 uppercase text-[10px]">{o.paymentMethod} ({o.paymentStatus})</td>
+                          <td className="p-3 uppercase text-[10px]">
+                            <span className="font-bold text-brand-black block">{getAutoPaymentBadge(o).badgeText}</span>
+                            {getAutoPaymentBadge(o).sublabel && (
+                              <span className="text-[9px] text-neutral-500">{getAutoPaymentBadge(o).sublabel}</span>
+                            )}
+                          </td>
                           <td className="p-3">
                             <span className="px-2 py-0.5 bg-neutral-100 text-brand-black font-bold uppercase text-[10px]">
                               {o.orderStatus}
@@ -1141,40 +1381,111 @@ export default function AdminPage() {
               </div>
             </div>
 
-            {/* Payment Gateway Readiness Status Card */}
-            {gatewayStatus && (
+            {/* Payment Gateway & Production Readiness Card */}
+            {(gatewayStatus || prodReadiness) && (
               <div className="bg-white p-6 border border-neutral-200 shadow-sm space-y-4">
-                <div className="flex items-center gap-2 border-b border-neutral-100 pb-3">
-                  <CreditCard className="w-5 h-5 text-brand-red" />
-                  <h3 className="text-sm font-bold uppercase tracking-wider text-brand-black">
-                    Payment Gateway Readiness (Razorpay & Cashfree)
-                  </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <CreditCard className="w-5 h-5 text-brand-red" />
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-brand-black">
+                      Cashfree Payment Gateway &amp; Production Readiness
+                    </h3>
+                  </div>
+                  {prodReadiness && (
+                    <span
+                      className={`px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                        prodReadiness.cashfree.environment === 'production' && prodReadiness.cashfree.active
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : prodReadiness.cashfree.mismatchReason
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {prodReadiness.cashfree.mismatchReason
+                        ? 'Env / Key Mismatch'
+                        : prodReadiness.cashfree.environment === 'production'
+                        ? 'Production Mode Live'
+                        : 'Sandbox Test Mode'}
+                    </span>
+                  )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  {(['razorpay', 'cashfree'] as const).map((gw) => {
-                    const info = gatewayStatus[gw];
-                    return (
-                      <div key={gw} className="p-4 border border-neutral-200 bg-neutral-50 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-black uppercase text-brand-black">{gw}</span>
-                          <span
-                            className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
-                              info.active ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {info.active ? 'Active' : 'Inactive (Keys Pending)'}
-                          </span>
+
+                {gatewayStatus && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                    {(['cashfree', ...(gatewayStatus.razorpay?.active ? (['razorpay'] as const) : [])] as const).map((gw) => {
+                      const info = gatewayStatus[gw];
+                      const isSandbox =
+                        gw === 'cashfree' &&
+                        gatewayStatus.cashfree.publicConfig?.environment !== 'production';
+                      return (
+                        <div key={gw} className="p-4 border border-neutral-200 bg-neutral-50 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-black uppercase text-brand-black">
+                              {gw} {isSandbox ? '(Test / Sandbox)' : '(Production)'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                info.active ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'
+                              }`}
+                            >
+                              {info.active ? (isSandbox ? 'Sandbox Ready' : 'Live Active') : 'Attention Needed'}
+                            </span>
+                          </div>
+                          <p className="text-neutral-600">{info.message}</p>
                         </div>
-                        <p className="text-neutral-600">{info.message}</p>
-                        {info.missingKeys.length > 0 && (
-                          <p className="text-[11px] font-mono text-neutral-500">
-                            Missing env: {info.missingKeys.join(', ')}
-                          </p>
-                        )}
+                      );
+                    })}
+                  </div>
+                )}
+
+                {prodReadiness && (
+                  <div className="p-4 border border-neutral-200 bg-neutral-50 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold uppercase tracking-wider text-brand-black">
+                        Go-Live Switch Checklist (When Cashfree Approves KYC)
+                      </span>
+                      <span className="text-[11px] text-neutral-500">
+                        Webhook URL: <code className="font-mono text-brand-black">{prodReadiness.webhookUrl}</code>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px]">
+                      <div className="p-2.5 bg-white border border-neutral-200">
+                        <span className="font-bold uppercase block text-neutral-500 text-[10px]">Key Mode Match</span>
+                        <span className={prodReadiness.cashfree.keyModeMatchesEnvironment ? 'text-green-700 font-bold' : 'text-red-600 font-bold'}>
+                          {prodReadiness.cashfree.keyModeMatchesEnvironment
+                            ? `Matched (${prodReadiness.cashfree.environment})`
+                            : prodReadiness.cashfree.mismatchReason || 'Credentials missing'}
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
+                      <div className="p-2.5 bg-white border border-neutral-200">
+                        <span className="font-bold uppercase block text-neutral-500 text-[10px]">Webhook Signature</span>
+                        <span className={prodReadiness.cashfree.webhookVerificationReady ? 'text-green-700 font-bold' : 'text-amber-700 font-bold'}>
+                          {prodReadiness.cashfree.hasDistinctWebhookSecret
+                            ? 'Dedicated Webhook Secret Set'
+                            : prodReadiness.cashfree.webhookVerificationReady
+                            ? 'Verified via Secret Key'
+                            : 'Secret Missing'}
+                        </span>
+                      </div>
+                      <div className="p-2.5 bg-white border border-neutral-200">
+                        <span className="font-bold uppercase block text-neutral-500 text-[10px]">HTTPS Origin &amp; DB Role</span>
+                        <span className={prodReadiness.httpsSiteUrl && prodReadiness.serviceRoleConfigured ? 'text-green-700 font-bold' : 'text-amber-700 font-bold'}>
+                          {prodReadiness.httpsSiteUrl ? 'HTTPS Verified' : 'Set HTTPS SITE_URL'} ·{' '}
+                          {prodReadiness.serviceRoleConfigured ? 'DB Key Active' : 'DB Key Missing'}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-neutral-600 leading-relaxed">
+                      To enable live payments after Cashfree KYC approval: update{' '}
+                      <code className="font-mono bg-white px-1 border">CASHFREE_APP_ID</code>,{' '}
+                      <code className="font-mono bg-white px-1 border">CASHFREE_SECRET_KEY</code>,{' '}
+                      <code className="font-mono bg-white px-1 border">CASHFREE_WEBHOOK_SECRET</code>, and set{' '}
+                      <code className="font-mono bg-white px-1 border">CASHFREE_ENVIRONMENT=production</code> in Cloudflare Worker Secrets &amp;{' '}
+                      <code className="font-mono bg-white px-1 border">.env.local</code>, then add{' '}
+                      <code className="font-mono bg-white px-1 border">{prodReadiness.webhookUrl}</code> to Cashfree Production Webhooks.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1396,6 +1707,18 @@ export default function AdminPage() {
                           <span className="font-bold text-brand-black block">{o.customer.name}</span>
                           <span className="text-[10px] text-neutral-500 block">{o.customer.email}</span>
                           <span className="text-[10px] text-neutral-600 block">{o.customer.phone}</span>
+                          <span
+                            className={`inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                              o.callConfirmationRequested !== false
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'bg-neutral-100 text-neutral-500'
+                            }`}
+                          >
+                            <PhoneCall className="w-2.5 h-2.5" />
+                            {o.callConfirmationRequested !== false
+                              ? 'Call Confirmation Requested'
+                              : 'No Pre-Dispatch Call'}
+                          </span>
                           <span className="text-[10px] text-neutral-500 block mt-1">
                             {o.shippingAddress.street}, {o.shippingAddress.city}, {o.shippingAddress.state} —{' '}
                             <strong className="font-mono text-brand-black">
@@ -1435,53 +1758,177 @@ export default function AdminPage() {
                           )}
                         </td>
                         <td className="p-3 uppercase text-[10px]">
-                          <span className="font-bold text-brand-black block">{o.paymentMethod}</span>
-                          <span
-                            className={`inline-block mt-1 px-2 py-0.5 font-bold ${
-                              o.paymentStatus === 'paid'
-                                ? 'bg-green-100 text-green-800'
-                                : o.paymentStatus === 'failed'
-                                ? 'bg-red-100 text-red-700'
-                                : o.paymentStatus === 'refunded'
-                                ? 'bg-purple-100 text-purple-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {o.paymentStatus}
-                          </span>
+                          {(() => {
+                            const payBadge = getAutoPaymentBadge(o);
+                            return (
+                              <>
+                                <span className="font-bold text-brand-black block">{payBadge.methodLabel}</span>
+                                <span
+                                  className={`inline-block mt-1 px-2 py-0.5 font-bold ${
+                                    payBadge.tone === 'green'
+                                      ? 'bg-green-100 text-green-800'
+                                      : payBadge.tone === 'red'
+                                      ? 'bg-red-100 text-red-700'
+                                      : payBadge.tone === 'purple'
+                                      ? 'bg-purple-100 text-purple-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {payBadge.statusLabel}
+                                </span>
+                                {payBadge.sublabel && (
+                                  <span className="block mt-0.5 text-[9px] font-medium normal-case text-neutral-500">
+                                    {payBadge.sublabel}
+                                  </span>
+                                )}
+                                {(o.paymentStatus === 'paid' || o.paymentStatus === 'refunded') && (
+                                  <span className="inline-flex items-center gap-1 mt-1 text-[9px] font-bold text-neutral-600 block">
+                                    <Lock className="w-2.5 h-2.5 inline" /> Payment Locked
+                                  </span>
+                                )}
+                                {o.refundStatus && (
+                                  <span
+                                    className={`block mt-1 text-[9px] font-bold px-1.5 py-0.5 ${
+                                      payBadge.isRefundCompleted
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    Refund: {o.refundStatus}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="p-3">
-                          <select
-                            value={o.orderStatus}
-                            onChange={async (e) => {
-                              const next = e.target.value as Order['orderStatus'];
-                              const ok = await updateOrderStatus(o.id, next);
-                              if (ok) {
-                                setAdminOrders((prev) =>
-                                  prev.map((row) => (row.id === o.id ? { ...row, orderStatus: next } : row))
-                                );
-                              }
-                            }}
-                            className={`text-[11px] font-bold uppercase p-1.5 border ${
-                              o.orderStatus === 'Delivered'
-                                ? 'border-green-600 text-green-700 bg-green-50'
-                                : o.orderStatus === 'Shipped' || o.orderStatus === 'Out for Delivery'
-                                ? 'border-blue-600 text-blue-700 bg-blue-50'
-                                : o.orderStatus === 'Cancelled' || o.orderStatus === 'Returned'
-                                ? 'border-red-500 text-red-700 bg-red-50'
-                                : 'border-neutral-400 text-brand-black bg-white'
-                            }`}
-                          >
-                            <option value="Pending Payment">Pending Payment</option>
-                            <option value="Confirmed">Confirmed</option>
-                            <option value="Processing">Processing</option>
-                            <option value="Ready for Pickup">Ready for Pickup</option>
-                            <option value="Shipped">Shipped</option>
-                            <option value="Out for Delivery">Out for Delivery</option>
-                            <option value="Delivered">Delivered</option>
-                            <option value="Cancelled">Cancelled</option>
-                            <option value="Returned">Returned</option>
-                          </select>
+                          {(() => {
+                            const isPaymentSettled =
+                              o.paymentStatus === 'paid' || o.paymentStatus === 'refunded';
+                            return (
+                              <select
+                                value={o.orderStatus}
+                                onChange={async (e) => {
+                                  const next = e.target.value as Order['orderStatus'];
+                                  if (isPaymentSettled && next === 'Pending Payment') {
+                                    showToast(
+                                      'Payment is already settled; cannot revert status to Pending Payment.',
+                                      'error'
+                                    );
+                                    return;
+                                  }
+                                  const ok = await updateOrderStatus(o.id, next);
+                                  if (ok) {
+                                    setAdminOrders((prev) =>
+                                      prev.map((row) => (row.id === o.id ? { ...row, orderStatus: next } : row))
+                                    );
+                                  }
+                                }}
+                                className={`text-[11px] font-bold uppercase p-1.5 border ${
+                                  o.orderStatus === 'Delivered'
+                                    ? 'border-green-600 text-green-700 bg-green-50'
+                                    : o.orderStatus === 'Shipped' || o.orderStatus === 'Out for Delivery'
+                                    ? 'border-blue-600 text-blue-700 bg-blue-50'
+                                    : o.orderStatus === 'Cancelled' || o.orderStatus === 'Returned'
+                                    ? 'border-red-500 text-red-700 bg-red-50'
+                                    : 'border-neutral-400 text-brand-black bg-white'
+                                }`}
+                              >
+                                <option value="Pending Payment" disabled={isPaymentSettled}>
+                                  {isPaymentSettled ? 'Pending Payment (Locked)' : 'Pending Payment'}
+                                </option>
+                                <option value="Confirmed">Confirmed</option>
+                                <option value="Processing">Processing</option>
+                                <option value="Ready for Pickup">Ready for Pickup</option>
+                                <option value="Shipped">Shipped</option>
+                                <option value="Out for Delivery">Out for Delivery</option>
+                                <option value="Delivered">Delivered</option>
+                                <option value="Cancelled">Cancelled</option>
+                                <option value="Returned">Returned</option>
+                              </select>
+                            );
+                          })()}
+                          {(o.orderStatus === 'Returned' || Boolean(o.returnStatus) || o.returnReason) && (
+                            <div className="mt-2 p-2 bg-rose-50 border border-rose-200 text-[10px] text-rose-900 leading-snug max-w-[230px] space-y-1.5">
+                              <div className="flex items-center justify-between gap-1">
+                                <strong className="uppercase">Return Review</strong>
+                                <span className="px-1.5 py-0.5 bg-white border border-rose-300 font-bold uppercase text-[9px]">
+                                  {o.returnStatus || 'Requested'}
+                                </span>
+                              </div>
+                              <span>{o.returnReason || 'Customer requested return'}</span>
+
+                              {o.returnPhotos && o.returnPhotos.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {o.returnPhotos.map((photoUrl, pIdx) => (
+                                    <button
+                                      key={pIdx}
+                                      type="button"
+                                      onClick={() => setPreviewPhotoUrl(photoUrl)}
+                                      className="relative w-9 h-9 border border-rose-300 bg-white overflow-hidden hover:opacity-80"
+                                      title="View customer damage/condition photo"
+                                    >
+                                      <Image src={photoUrl} alt={`Return proof ${pIdx + 1}`} fill className="object-cover" />
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {o.returnDeliveryMode && (
+                                <div className="p-1.5 bg-white border border-rose-200 text-neutral-800 space-y-0.5">
+                                  <strong className="block uppercase text-[9px] text-rose-800">
+                                    {o.returnDeliveryMode === 'courier'
+                                      ? 'Return Courier Details'
+                                      : 'Customer Store Drop-off'}
+                                  </strong>
+                                  {o.returnCourierName && (
+                                    <span className="block">Service: {o.returnCourierName}</span>
+                                  )}
+                                  {o.returnTrackingNumber && (
+                                    <span className="block font-mono font-bold">
+                                      Tracking ID: {o.returnTrackingNumber}
+                                    </span>
+                                  )}
+                                  {o.returnCourierNotes && (
+                                    <span className="block text-neutral-500">
+                                      {o.returnCourierNotes}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {(!o.returnStatus || o.returnStatus === 'Requested') && (
+                                <div className="flex gap-1 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReturnReview(o, 'approve')}
+                                    className="flex-1 bg-emerald-700 hover:bg-emerald-800 text-white py-1 px-1.5 text-[9px] font-bold uppercase"
+                                  >
+                                    Approve Return
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReturnReview(o, 'reject')}
+                                    className="border border-rose-400 text-rose-800 hover:bg-rose-100 py-1 px-1.5 text-[9px] font-bold uppercase"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              )}
+
+                              {['Approved', 'In Transit', 'Dropoff Scheduled'].includes(
+                                o.returnStatus || ''
+                              ) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReturnReview(o, 'mark_received')}
+                                  className="w-full bg-brand-black hover:bg-neutral-800 text-white py-1 px-2 text-[9px] font-bold uppercase"
+                                >
+                                  Mark Product Received at Store
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 space-y-1.5">
                           <span
@@ -1509,6 +1956,82 @@ export default function AdminPage() {
                           >
                             {shipStatus === 'Not Booked' ? 'Book / Mark Shipped' : 'Update Shipment'}
                           </button>
+                          {(o.paymentStatus === 'paid' ||
+                            (o.paymentStatus === 'refunded' &&
+                              ['CANCELLED', 'FAILED'].includes(String(o.refundStatus || '').toUpperCase())) ||
+                            ((o.orderStatus === 'Returned' || o.orderStatus === 'Cancelled') &&
+                              o.paymentStatus === 'pending' &&
+                              !['cashfree', 'razorpay'].includes(o.paymentMethod))) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRefundModal(o)}
+                              className="w-full border border-purple-700 text-purple-800 hover:bg-purple-700 hover:text-white px-2.5 py-1.5 text-[10px] font-bold uppercase flex items-center justify-center gap-1 transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              {o.paymentStatus === 'paid' || o.paymentStatus === 'refunded'
+                                ? o.returnStatus &&
+                                  ['Requested', 'Approved', 'In Transit', 'Dropoff Scheduled'].includes(
+                                    o.returnStatus
+                                  )
+                                  ? 'Refund (Await Receipt)'
+                                  : 'Issue Refund'
+                                : 'Record GPay / Cash Refund'}
+                            </button>
+                          )}
+                          {o.paymentStatus === 'refunded' && (
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-bold text-purple-800 bg-purple-50 border border-purple-200 px-2 py-1 text-center">
+                                {getAutoRefundChannelShortLabel(o)} · {o.refundStatus || 'Initiated'}
+                                {o.refundAmount ? ` (₹${o.refundAmount.toLocaleString('en-IN')})` : ''}
+                              </div>
+                              {(o.refundMethod || o.refundReference) && (
+                                <p className="text-[9px] font-bold uppercase text-neutral-700">
+                                  Channel: {getAutoRefundChannelShortLabel(o)}
+                                  {o.refundReference ? ` · Ref: ${o.refundReference}` : ''}
+                                </p>
+                              )}
+                              {o.refundReason && (
+                                <p className="text-[9px] text-neutral-600 leading-tight max-w-[190px]">
+                                  {o.refundReason}
+                                </p>
+                              )}
+                              {(o.paymentProvider === 'cashfree' || o.paymentMethod === 'cashfree') &&
+                                !isManualRefundState(o) && (
+                                <button
+                                  type="button"
+                                  disabled={syncingRefundOrderId === o.id}
+                                  onClick={() => handleSyncRefundStatus(o)}
+                                  className="w-full border border-neutral-300 text-neutral-700 hover:border-brand-black px-2 py-1 text-[9px] font-bold uppercase flex items-center justify-center gap-1 disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    className={`w-2.5 h-2.5 ${syncingRefundOrderId === o.id ? 'animate-spin' : ''}`}
+                                  />
+                                  Sync Cashfree Refund
+                                </button>
+                              )}
+                              {(o.refundStatus === 'ONHOLD' || o.refundStatus === 'PENDING') && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={stoppingCashfreeOrderId === o.id}
+                                    onClick={() => handleStopCashfreeRefund(o)}
+                                    className="w-full border border-red-400 text-red-700 hover:bg-red-50 px-2 py-1 text-[9px] font-bold uppercase text-center disabled:opacity-50"
+                                  >
+                                    {stoppingCashfreeOrderId === o.id
+                                      ? 'Stopping...'
+                                      : 'Stop Cashfree Refund'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenRefundModal(o, 'manual_gpay')}
+                                    className="w-full border border-amber-500 text-amber-800 hover:bg-amber-50 px-2 py-1 text-[9px] font-bold uppercase text-center"
+                                  >
+                                    Pay Manual (GPay / Cash)
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1664,59 +2187,6 @@ export default function AdminPage() {
                   </div>
                 );
               })}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 5: COUPONS MANAGEMENT */}
-        {activeTab === 'coupons' && (
-          <div className="space-y-6 animate-fade-in">
-            <div className="flex justify-between items-center bg-white p-4 border border-neutral-200">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-brand-black">
-                Promo Coupons & Discounts ({coupons.length})
-              </h3>
-              <button
-                onClick={() => setIsCouponModalOpen(true)}
-                className="btn-red py-2 px-4 text-xs font-bold uppercase flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" /> Create Coupon
-              </button>
-            </div>
-
-            <div className="bg-white border border-neutral-200 overflow-x-auto shadow-sm">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="bg-neutral-900 text-white uppercase text-[10px] tracking-wider">
-                    <th className="p-3">Coupon Code</th>
-                    <th className="p-3">Discount Type & Value</th>
-                    <th className="p-3">Min Spend Required</th>
-                    <th className="p-3">Description</th>
-                    <th className="p-3">Expiry Date</th>
-                    <th className="p-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-200">
-                  {coupons.map((c) => (
-                    <tr key={c.code} className="hover:bg-neutral-50 font-medium">
-                      <td className="p-3 font-mono font-bold text-brand-red text-sm">{c.code}</td>
-                      <td className="p-3 uppercase font-bold text-brand-black">
-                        {c.discountType === 'percentage' ? `${c.discountValue}% OFF` : `₹${c.discountValue} FLAT OFF`}
-                      </td>
-                      <td className="p-3 font-semibold text-neutral-700">₹{c.minSpend}</td>
-                      <td className="p-3 text-neutral-600">{c.description}</td>
-                      <td className="p-3 font-mono text-neutral-500">{c.expiryDate}</td>
-                      <td className="p-3 text-right">
-                        <button
-                          onClick={() => deleteCoupon(c.code)}
-                          className="text-neutral-400 hover:text-brand-red"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
             </div>
           </div>
         )}
@@ -2360,23 +2830,29 @@ export default function AdminPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="font-bold uppercase text-brand-black block mb-1">Selling Price (₹) *</label>
                   <input
                     type="number"
+                    min="1"
+                    step="1"
                     required
                     value={prodPrice}
-                    onChange={(e) => setProdPrice(Number(e.target.value))}
+                    onChange={(e) => setProdPrice(e.target.value)}
+                    placeholder="1499"
                     className="w-full border p-2.5 bg-neutral-50 focus:border-brand-black font-bold"
                   />
                 </div>
                 <div>
-                  <label className="font-bold uppercase text-brand-black block mb-1">Original Price (₹)</label>
+                  <label className="font-bold uppercase text-brand-black block mb-1">Original MRP (₹)</label>
                   <input
                     type="number"
+                    min="0"
+                    step="1"
                     value={prodOriginalPrice}
-                    onChange={(e) => setProdOriginalPrice(Number(e.target.value))}
+                    onChange={(e) => setProdOriginalPrice(e.target.value)}
+                    placeholder="Optional"
                     className="w-full border p-2.5 bg-neutral-50 focus:border-brand-black"
                   />
                 </div>
@@ -2384,13 +2860,21 @@ export default function AdminPage() {
                   <label className="font-bold uppercase text-brand-black block mb-1">Stock Units *</label>
                   <input
                     type="number"
+                    min="0"
+                    step="1"
                     required
                     value={prodStock}
-                    onChange={(e) => setProdStock(Number(e.target.value))}
+                    onChange={(e) => setProdStock(e.target.value)}
+                    placeholder="25"
                     className="w-full border p-2.5 bg-neutral-50 focus:border-brand-black"
                   />
                 </div>
               </div>
+              {computedDiscountPreview > 0 && (
+                <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5">
+                  Auto-calculated Storefront Savings Badge: {computedDiscountPreview}% OFF (MRP ₹{parsedOriginalPricePreview.toLocaleString('en-IN')} &rarr; Selling ₹{parsedPricePreview.toLocaleString('en-IN')})
+                </p>
+              )}
 
               <div>
                 <label className="font-bold uppercase text-brand-black block mb-1">Available Sizes (Comma separated)</label>
@@ -2487,9 +2971,10 @@ export default function AdminPage() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 btn-red py-3 text-center font-bold uppercase"
+                  disabled={isSavingProduct}
+                  className="flex-1 btn-red py-3 text-center font-bold uppercase disabled:opacity-50"
                 >
-                  Save Garment
+                  {isSavingProduct ? 'Saving...' : editingProductId ? 'Update Garment & Price' : 'Create Garment'}
                 </button>
               </div>
             </form>
@@ -2673,92 +3158,327 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* COUPON MODAL */}
-      {isCouponModalOpen && (
+      {/* ISSUE GATEWAY REFUND MODAL */}
+      {refundModalOrder && (
         <div className="fixed inset-0 z-50 overflow-y-auto animate-fade-in flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setIsCouponModalOpen(false)} />
+          <div className="fixed inset-0 bg-black/70 backdrop-blur-sm" onClick={() => !isSubmittingRefund && setRefundModalOrder(null)} />
           <div className="relative bg-white w-full max-w-md p-6 shadow-2xl border border-neutral-300 z-10">
             <div className="flex items-center justify-between pb-4 border-b border-neutral-200">
-              <h3 className="text-base font-black uppercase text-brand-black">Create Discount Coupon</h3>
-              <button onClick={() => setIsCouponModalOpen(false)}>
+              <div>
+                <h3 className="text-base font-black uppercase text-brand-black">
+                  Issue Customer Refund
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Order #{refundModalOrder.orderNumber} · {refundModalOrder.customer.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingRefund}
+                onClick={() => setRefundModalOrder(null)}
+              >
                 <X className="w-5 h-5 text-neutral-400 hover:text-black" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveCoupon} className="mt-4 space-y-3 text-xs">
-              <div>
-                <label className="font-bold uppercase text-brand-black block mb-1">Coupon Code *</label>
-                <input
-                  type="text"
-                  required
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                  placeholder="VIPMENS25"
-                  className="w-full border p-2.5 bg-neutral-50 font-mono font-bold uppercase"
-                />
+            <form onSubmit={handleSubmitRefund} className="mt-4 space-y-3 text-xs">
+              <div className="p-3 bg-neutral-50 border border-neutral-200 space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-neutral-600">Paid via:</span>
+                  <strong className="uppercase text-brand-black">
+                    {refundModalOrder.paymentProvider || refundModalOrder.paymentMethod}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-neutral-600">Order Total:</span>
+                  <strong className="text-brand-black">{formatPrice(refundModalOrder.total)}</strong>
+                </div>
+                {refundModalOrder.returnReason && (
+                  <p className="text-[11px] text-rose-700 pt-1 border-t border-neutral-200 mt-1">
+                    <strong>Return Reason:</strong> {refundModalOrder.returnReason}
+                  </p>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold uppercase text-brand-black block mb-1">Discount Type</label>
-                  <select
-                    value={couponType}
-                    onChange={(e) => setCouponType(e.target.value as any)}
-                    className="w-full border p-2.5 bg-neutral-50 uppercase font-bold"
+              <div>
+                <label className="font-bold uppercase text-brand-black block mb-1">
+                  Refund Payout Method
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(refundModalOrder.paymentProvider === 'cashfree' ||
+                    refundModalOrder.paymentProvider === 'razorpay' ||
+                    refundModalOrder.paymentMethod === 'cashfree' ||
+                    refundModalOrder.paymentMethod === 'razorpay') &&
+                    refundModalOrder.paymentStatus !== 'refunded' && (
+                      <button
+                        type="button"
+                        onClick={() => setRefundModeInput('gateway')}
+                        className={`p-2 border font-bold uppercase text-[10px] ${
+                          refundModeInput === 'gateway'
+                            ? 'border-purple-700 bg-purple-50 text-purple-900'
+                            : 'border-neutral-300 text-neutral-600'
+                        }`}
+                      >
+                        Cashfree PG Refund
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => setRefundModeInput('manual_gpay')}
+                    className={`p-2 border font-bold uppercase text-[10px] ${
+                      refundModeInput === 'manual_gpay'
+                        ? 'border-purple-700 bg-purple-50 text-purple-900'
+                        : 'border-neutral-300 text-neutral-600'
+                    }`}
                   >
-                    <option value="percentage">Percentage (%)</option>
-                    <option value="fixed">Fixed Amount (₹)</option>
-                  </select>
+                    Manual GPay / UPI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRefundModeInput('manual_cash')}
+                    className={`p-2 border font-bold uppercase text-[10px] ${
+                      refundModeInput === 'manual_cash'
+                        ? 'border-purple-700 bg-purple-50 text-purple-900'
+                        : 'border-neutral-300 text-neutral-600'
+                    }`}
+                  >
+                    Manual Store Cash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRefundModeInput('manual_bank')}
+                    className={`p-2 border font-bold uppercase text-[10px] ${
+                      refundModeInput === 'manual_bank'
+                        ? 'border-purple-700 bg-purple-50 text-purple-900'
+                        : 'border-neutral-300 text-neutral-600'
+                    }`}
+                  >
+                    Bank Transfer / NEFT
+                  </button>
                 </div>
+                {refundModeInput === 'gateway' ? (
+                  <p className="text-[10px] text-neutral-500 mt-1">
+                    Calls Cashfree Refund API directly. Note: if Cashfree balance is ₹0, it shows <strong>ONHOLD</strong>; you can then stop it &amp; switch to Manual GPay/Cash anytime.
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-neutral-600 mt-1">
+                    Syncs with Cashfree first to block double refunds and automatically attempts to cancel any held/pending Cashfree refund before recording this payout.
+                  </p>
+                )}
+              </div>
+
+              {refundModalOrder.returnStatus &&
+                ['Requested', 'Approved', 'In Transit', 'Dropoff Scheduled'].includes(
+                  refundModalOrder.returnStatus
+                ) && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 text-[11px] text-amber-900 space-y-1.5">
+                    <strong className="block uppercase">
+                      Return Not Marked Received Yet ({refundModalOrder.returnStatus})
+                    </strong>
+                    <span>
+                      Standard policy requires marking the returned product Received at Store first.
+                    </span>
+                    <label className="flex items-center gap-2 font-bold cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={confirmWithoutReceipt}
+                        onChange={(e) => setConfirmWithoutReceipt(e.target.checked)}
+                        className="accent-brand-red"
+                      />
+                      <span>Override &amp; approve refund anyway</span>
+                    </label>
+                  </div>
+                )}
+
+              {refundModeInput !== 'gateway' && (
                 <div>
-                  <label className="font-bold uppercase text-brand-black block mb-1">Discount Value *</label>
+                  <label className="font-bold uppercase text-brand-black block mb-1">
+                    {refundModeInput === 'manual_cash'
+                      ? 'Cash Receipt / Voucher Note'
+                      : 'GPay UPI Transaction ID / Bank UTR'}
+                  </label>
                   <input
-                    type="number"
-                    required
-                    value={couponValue}
-                    onChange={(e) => setCouponValue(Number(e.target.value))}
-                    className="w-full border p-2.5 bg-neutral-50 font-bold"
+                    type="text"
+                    value={refundReferenceInput}
+                    onChange={(e) => setRefundReferenceInput(e.target.value)}
+                    placeholder={
+                      refundModeInput === 'manual_cash'
+                        ? 'E.g. Store cash counter receipt #104'
+                        : 'E.g. 434012345678 / UPI Ref'
+                    }
+                    className="w-full border p-2.5 bg-neutral-50 font-mono text-[11px]"
                   />
                 </div>
-              </div>
+              )}
 
               <div>
-                <label className="font-bold uppercase text-brand-black block mb-1">Minimum Order Value (₹)</label>
+                <label className="font-bold uppercase text-brand-black block mb-1">
+                  Refund Amount (₹) *
+                </label>
                 <input
                   type="number"
-                  value={couponMinSpend}
-                  onChange={(e) => setCouponMinSpend(Number(e.target.value))}
-                  className="w-full border p-2.5 bg-neutral-50"
+                  min="1"
+                  max={refundModalOrder.total}
+                  step="1"
+                  required
+                  value={refundAmountInput}
+                  onChange={(e) => setRefundAmountInput(e.target.value)}
+                  className="w-full border p-2.5 bg-neutral-50 font-bold"
                 />
               </div>
 
               <div>
-                <label className="font-bold uppercase text-brand-black block mb-1">Description / Benefit</label>
-                <input
-                  type="text"
-                  value={couponDesc}
-                  onChange={(e) => setCouponDesc(e.target.value)}
-                  placeholder="25% OFF on luxury orders above ₹2,999"
+                <label className="font-bold uppercase text-brand-black block mb-1">
+                  Refund Reason / Internal Note *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={refundReasonInput}
+                  onChange={(e) => setRefundReasonInput(e.target.value)}
+                  placeholder="Returned garment checked and approved"
                   className="w-full border p-2.5 bg-neutral-50"
                 />
               </div>
 
-              <div className="pt-4 flex gap-2">
+              <div className="pt-3 flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsCouponModalOpen(false)}
+                  disabled={isSubmittingRefund}
+                  onClick={() => setRefundModalOrder(null)}
                   className="flex-1 btn-outline py-2.5 text-xs text-center"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 btn-red py-2.5 text-xs text-center font-bold uppercase"
+                  disabled={isSubmittingRefund}
+                  className="flex-1 bg-purple-700 hover:bg-purple-800 text-white py-2.5 text-xs text-center font-bold uppercase disabled:opacity-50"
                 >
-                  Create Coupon
+                  {isSubmittingRefund
+                    ? 'Processing...'
+                    : refundModeInput === 'gateway'
+                    ? 'Confirm Gateway Refund'
+                    : 'Confirm Manual Refund'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* RETURN APPROVAL / REJECTION / RECEIVED MODAL */}
+      {returnReviewOrder && (
+        <div className="fixed inset-0 z-50 overflow-y-auto animate-fade-in flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => !isSubmittingReturnReview && setReturnReviewOrder(null)}
+          />
+          <div className="relative bg-white w-full max-w-md p-6 shadow-2xl border border-neutral-300 z-10">
+            <div className="flex items-center justify-between pb-4 border-b border-neutral-200">
+              <div>
+                <h3 className="text-base font-black uppercase text-brand-black">
+                  {returnReviewAction === 'approve'
+                    ? 'Approve Customer Return'
+                    : returnReviewAction === 'mark_received'
+                    ? 'Mark Return Received at Store'
+                    : 'Reject Return Request'}
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Order #{returnReviewOrder.orderNumber} · {returnReviewOrder.customer.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingReturnReview}
+                onClick={() => setReturnReviewOrder(null)}
+              >
+                <X className="w-5 h-5 text-neutral-400 hover:text-black" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReturnReview} className="mt-4 space-y-3 text-xs">
+              <div className="p-3 bg-neutral-50 border border-neutral-200 space-y-1">
+                <strong className="uppercase text-[10px] text-neutral-500 block">
+                  Customer Reason
+                </strong>
+                <p className="text-neutral-800">{returnReviewOrder.returnReason || '—'}</p>
+                {returnReviewOrder.returnDeliveryMode && (
+                  <p className="text-[11px] text-neutral-700 pt-1 border-t border-neutral-200 mt-1">
+                    <strong>Dispatch:</strong>{' '}
+                    {returnReviewOrder.returnDeliveryMode === 'courier'
+                      ? `${returnReviewOrder.returnCourierName} (Tracking: ${returnReviewOrder.returnTrackingNumber})`
+                      : 'Customer Self Store Drop-off'}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="font-bold uppercase text-brand-black block mb-1">
+                  Store Message / Instructions to Customer{' '}
+                  {returnReviewAction === 'reject' ? '*' : '(Optional)'}
+                </label>
+                <textarea
+                  rows={3}
+                  required={returnReviewAction === 'reject'}
+                  value={returnAdminNoteInput}
+                  onChange={(e) => setReturnAdminNoteInput(e.target.value)}
+                  className="w-full border p-2.5 bg-neutral-50"
+                />
+              </div>
+
+              <div className="pt-2 flex gap-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingReturnReview}
+                  onClick={() => setReturnReviewOrder(null)}
+                  className="flex-1 btn-outline py-2.5 text-xs text-center"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingReturnReview}
+                  className={`flex-1 py-2.5 text-xs text-center font-bold uppercase text-white disabled:opacity-50 ${
+                    returnReviewAction === 'reject'
+                      ? 'bg-red-700 hover:bg-red-800'
+                      : 'bg-emerald-700 hover:bg-emerald-800'
+                  }`}
+                >
+                  {isSubmittingReturnReview
+                    ? 'Saving...'
+                    : returnReviewAction === 'approve'
+                    ? 'Approve & Allow Dispatch'
+                    : returnReviewAction === 'mark_received'
+                    ? 'Confirm Received at Store'
+                    : 'Confirm Reject'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* RETURN PHOTO LIGHTBOX */}
+      {previewPhotoUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setPreviewPhotoUrl(null)}
+        >
+          <div className="relative max-w-2xl max-h-[85vh] bg-white p-2 border border-neutral-700">
+            <button
+              type="button"
+              onClick={() => setPreviewPhotoUrl(null)}
+              className="absolute -top-3 -right-3 w-7 h-7 bg-brand-red text-white rounded-full flex items-center justify-center shadow"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={previewPhotoUrl}
+              alt="Customer return condition proof"
+              className="max-h-[80vh] max-w-full object-contain"
+            />
           </div>
         </div>
       )}

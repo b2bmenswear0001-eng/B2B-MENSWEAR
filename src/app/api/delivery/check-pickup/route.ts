@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     console.error('POST /api/delivery/check-pickup error:', err);
     return NextResponse.json(
-      { error: 'Unable to evaluate local store pickup eligibility.' },
+      { error: 'Unable to evaluate in-store self collection eligibility.' },
       { status: 500 }
     );
   }

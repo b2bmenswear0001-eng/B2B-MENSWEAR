@@ -13,11 +13,11 @@ export default function ShippingPolicyPage() {
     <PolicyPageLayout
       badge="FULFILLMENT & LOGISTICS"
       title="Shipping and Delivery Policy"
-      subtitle="Transparent details on supported Indian couriers, PIN-code checks, shipping fees, free shipping rules, local pickup, and manual shipment tracking."
+      subtitle="Transparent details on supported Indian couriers, PIN-code checks, shipping fees, free shipping rules, in-store self collection, and manual shipment tracking."
     >
       <section className="space-y-2">
         <h2 className="text-base font-black uppercase text-brand-black">1. Supported Courier Providers</h2>
-        <p>Orders requiring delivery outside local store pickup are dispatched via our supported courier partners:</p>
+        <p>Orders requiring delivery outside in-store self collection are dispatched via our supported courier partners:</p>
         <ul className="list-disc pl-5 space-y-1">
           {enabledCouriers.map((c) => (
             <li key={c.code}>
@@ -40,7 +40,7 @@ export default function ShippingPolicyPage() {
           {shippingSettings.freeShippingEnabled ? (
             <>
               Currently, <strong>{formatThresholdRuleLabel(shippingSettings.freeShippingThreshold, shippingSettings.thresholdOperator)}</strong>{' '}
-              ({shippingSettings.applyAfterDiscount ? 'calculated after coupon discounts' : 'based on products subtotal'}). Orders at or below the threshold pay the applicable courier charge configured for their selected carrier and PIN code.
+              (based on products subtotal). Orders at or below the threshold pay the applicable courier charge configured for their selected carrier and PIN code.
             </>
           ) : (
             <>Standard courier shipping charges apply based on your selected carrier and PIN code.</>
@@ -49,14 +49,14 @@ export default function ShippingPolicyPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="text-base font-black uppercase text-brand-black">4. Free Local Store Pickup (Within {primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM)</h2>
+        <h2 className="text-base font-black uppercase text-brand-black">4. In-Store Self Collection (Within {primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM)</h2>
         <p>
           {shippingSettings.pickupEnabled ? (
             <>
-              Customers located within <strong>{primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM</strong> (straight-line distance verified using optional browser Geolocation and the Haversine formula) qualify for <strong>Free Local Store Pickup</strong>. Even when local pickup is available, customers may still opt for courier delivery.
+              Customers located within <strong>{primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM</strong> (straight-line distance verified using optional browser Geolocation and the Haversine formula) may select <strong>In-Store Self Collection</strong> and visit our Tenkasi store directly to collect their order once ready (₹0 shipping fee). Customers may still opt for courier delivery at any time.
             </>
           ) : (
-            <>Local Store Pickup is currently paused by the store administration.</>
+            <>In-Store Self Collection is currently paused by the store administration.</>
           )}
         </p>
         {primaryStore.address && (

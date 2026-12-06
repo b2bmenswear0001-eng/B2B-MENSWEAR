@@ -47,7 +47,8 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json(
       {
         code: 'SERVICE_ROLE_MISSING',
-        error: 'SUPABASE_SERVICE_ROLE_KEY must be configured on the server to save shipping and store settings.',
+        error:
+          'SUPABASE_SERVICE_ROLE_KEY or SUPABASE_SECRET_KEY must be configured in server runtime secrets to save settings.',
       },
       { status: 503 }
     );
@@ -120,7 +121,7 @@ export async function PUT(req: NextRequest) {
 
       if (Boolean(st.isActive) && (lat === null || lon === null)) {
         return NextResponse.json(
-          { error: 'Please set valid store latitude and longitude before enabling Local Store Pickup.' },
+          { error: 'Please set valid store latitude and longitude before enabling In-Store Self Collection.' },
           { status: 400 }
         );
       }

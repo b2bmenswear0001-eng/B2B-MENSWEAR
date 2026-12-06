@@ -73,7 +73,7 @@ export const Footer = () => {
                 {shippingSettings.freeShippingEnabled
                   ? formatThresholdRuleLabel(shippingSettings.freeShippingThreshold, shippingSettings.thresholdOperator)
                   : 'ST Courier, Professional Courier & India Post.'}{' '}
-                Free local pickup within {shippingSettings.pickupRadiusKm} KM.
+                In-store self collection within {shippingSettings.pickupRadiusKm} KM (collect at store).
               </p>
             </div>
           </div>
@@ -213,7 +213,7 @@ export const Footer = () => {
               Privilege Club
             </h4>
             <p className="text-xs text-neutral-400 leading-relaxed mb-4">
-              Subscribe to unlock private seasonal sales, runway previews, and an instant <strong>15% voucher</strong>.
+              Subscribe to unlock private seasonal drops, bespoke lookbooks, and early access to limited releases.
             </p>
 
             {subscribed ? (
@@ -221,7 +221,7 @@ export const Footer = () => {
                 <div className="flex items-center gap-1.5 font-bold mb-1">
                   <CheckCircle2 className="w-4 h-4 text-green-400" /> You&apos;re on the list!
                 </div>
-                Use code <span className="text-white font-mono bg-neutral-800 px-1 py-0.5 font-bold">B2BFIRST15</span> at checkout.
+                Thank you for subscribing to our private style club!
               </div>
             ) : (
               <form onSubmit={handleSubscribe} className="space-y-2">
@@ -255,7 +255,7 @@ export const Footer = () => {
         </div>
         <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3 gap-y-2 text-neutral-400">
           <span className="text-[10px] uppercase tracking-wider font-semibold">Payment Partners:</span>
-          <span className="font-semibold text-neutral-300">Razorpay</span>
+          <span className="font-semibold text-neutral-300">Cashfree</span>
           <span>•</span>
           <span className="font-semibold text-neutral-300">UPI (GPay / PhonePe)</span>
           <span>•</span>

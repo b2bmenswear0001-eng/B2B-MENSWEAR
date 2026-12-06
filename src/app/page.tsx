@@ -170,7 +170,7 @@ export default function HomePage() {
                 <Truck className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-brand-black">Verified Courier &amp; Pickup</h4>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-brand-black">Verified Courier Delivery</h4>
                 <p className="text-[11px] text-neutral-500">
                   {shippingSettings.freeShippingEnabled
                     ? formatThresholdRuleLabel(
@@ -211,8 +211,8 @@ export default function HomePage() {
                 <Clock className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-brand-black">5 KM Local Pickup</h4>
-                <p className="text-[11px] text-neutral-500">Free store collection within pickup radius</p>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-brand-black">In-Store Self Collection</h4>
+                <p className="text-[11px] text-neutral-500">Customer self-collection at store within {shippingSettings.pickupRadiusKm} KM</p>
               </div>
             </div>
           </div>
@@ -373,9 +373,9 @@ export default function HomePage() {
                   </p>
                 </div>
                 <div className="border-l-2 border-brand-red pl-4">
-                  <h4 className="text-2xl font-black text-white">5 KM</h4>
+                  <h4 className="text-2xl font-black text-white">{shippingSettings.pickupRadiusKm} KM</h4>
                   <p className="text-xs text-neutral-400 uppercase tracking-wider font-semibold mt-0.5">
-                    Free Local Pickup & PIN-Verified Delivery
+                    In-Store Self Collection &amp; PIN-Verified Delivery
                   </p>
                 </div>
               </div>

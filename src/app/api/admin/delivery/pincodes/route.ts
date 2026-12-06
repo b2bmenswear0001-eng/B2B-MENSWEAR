@@ -30,7 +30,8 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
-  const query = (searchParams.get('q') || '').trim();
+  const rawQuery = (searchParams.get('q') || '').trim();
+  const query = rawQuery.replace(/[^a-zA-Z0-9\s-]/g, '').trim();
 
   let dbQuery = serviceClient
     .from('delivery_pincodes')

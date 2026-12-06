@@ -85,7 +85,7 @@ export const Navbar = () => {
                   ).toUpperCase()
                 : 'PIN-VERIFIED COURIER DELIVERY'}
               {' | '}
-              FREE LOCAL PICKUP WITHIN {shippingSettings.pickupRadiusKm} KM
+              IN-STORE SELF COLLECTION ({shippingSettings.pickupRadiusKm} KM)
             </span>
           </div>
           <div className="hidden md:flex items-center space-x-6 text-[11px] text-neutral-300">

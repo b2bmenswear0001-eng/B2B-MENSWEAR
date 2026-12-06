@@ -180,10 +180,10 @@ export const AdminStorePickupManager: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 pb-3">
           <div>
             <h2 className="text-base font-black uppercase tracking-tight text-brand-black flex items-center gap-2">
-              <Store className="w-5 h-5 text-brand-red" /> Local Store Pickup & Coordinates
+              <Store className="w-5 h-5 text-brand-red" /> In-Store Self Collection &amp; Coordinates
             </h2>
             <p className="text-neutral-500 mt-1">
-              Customers within the configured radius (default 5 KM) using browser Geolocation qualify for Free Local Store Pickup.
+              Customers within the configured radius (default 5 KM) using browser Geolocation can choose In-Store Self Collection and come collect their order at the store.
             </p>
           </div>
           <label className="flex items-center gap-2 bg-neutral-50 border border-neutral-300 px-3 py-2 cursor-pointer font-bold">
@@ -341,7 +341,7 @@ export const AdminStorePickupManager: React.FC = () => {
           />
           <p className="text-[11px] text-neutral-500">
             Click anywhere on the map or drag the red pin to set your exact store coordinates. The shaded circle shows your{' '}
-            <strong>{store.pickupRadiusKm || 5} KM</strong> free local pickup zone.
+            <strong>{store.pickupRadiusKm || 5} KM</strong> in-store self collection zone.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

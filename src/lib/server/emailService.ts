@@ -1,5 +1,7 @@
 import { Resend } from 'resend';
+import { getFirstServerEnv, getServerEnv } from '@/lib/server/env';
 import { Order } from '@/types';
+import { getAutoPaymentBadge, getAutoRefundChannelDetailedLabel, isManualRefundState } from '@/lib/orderStatus';
 
 export interface EmailSendResult {
   ok: boolean;
@@ -19,18 +21,14 @@ function escapeHtml(value: string | number | null | undefined): string {
 }
 
 export function getAdminNotificationEmail(): string {
-  return (
-    process.env.ADMIN_NOTIFICATION_EMAIL ||
-    process.env.ADMIN_EMAIL ||
-    process.env.NEXT_PUBLIC_ADMIN_EMAIL ||
+  return getFirstServerEnv(
+    ['ADMIN_NOTIFICATION_EMAIL', 'ADMIN_EMAIL', 'NEXT_PUBLIC_ADMIN_EMAIL'],
     'b2bmenswear0001@gmail.com'
-  )
-    .trim()
-    .toLowerCase();
+  ).toLowerCase();
 }
 
 export function getResendFromEmail(): string {
-  return (process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev').trim();
+  return getServerEnv('RESEND_FROM_EMAIL') || 'onboarding@resend.dev';
 }
 
 export function isResendSandboxSender(): boolean {
@@ -38,7 +36,7 @@ export function isResendSandboxSender(): boolean {
 }
 
 function getResendClient(): Resend | null {
-  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const apiKey = getServerEnv('RESEND_API_KEY');
   if (!apiKey) return null;
   return new Resend(apiKey);
 }
@@ -179,8 +177,7 @@ export async function sendNewsletterNotificationEmails(subscriberEmail: string):
     'Welcome to the B2B MENSWEAR Privilege Club',
     'Welcome',
     `<p style="font-size:13px;color:#404040;line-height:1.6;">Thank you for joining the B2B MENSWEAR Privilege Club.</p>
-     <p style="font-size:13px;color:#404040;line-height:1.6;">Enjoy <strong>15% off</strong> your welcome order using coupon code:</p>
-     <div style="display:inline-block;padding:10px 18px;background:#0A0A0A;color:#ffffff;font-family:monospace;font-size:16px;font-weight:bold;letter-spacing:1.5px;">B2BFIRST15</div>`
+     <p style="font-size:13px;color:#404040;line-height:1.6;">You will receive early access to private menswear drops, bespoke lookbooks, and store invitations.</p>`
   );
 
   const [adminResult, customerResult] = await Promise.all([
@@ -192,7 +189,7 @@ export async function sendNewsletterNotificationEmails(subscriberEmail: string):
     }),
     sendEmail({
       to: subscriberEmail,
-      subject: 'Welcome to B2B MENSWEAR — Your 15% Welcome Code (B2BFIRST15)',
+      subject: 'Welcome to B2B MENSWEAR — Privilege Club Membership Confirmed',
       html: welcomeHtml,
     }),
   ]);
@@ -270,7 +267,8 @@ export async function sendOrderLifecycleEmails(
     <p style="font-size:13px;margin:8px 0;">
       <strong>Order Total:</strong> &#8377;${escapeHtml(order.total.toLocaleString('en-IN'))}<br/>
       <strong>Delivery:</strong> ${escapeHtml(order.deliveryMethodName || order.deliveryMethodCode || 'Standard')}<br/>
-      <strong>Order Status:</strong> ${escapeHtml(order.orderStatus)} · <strong>Payment:</strong> ${escapeHtml(order.paymentMethod.toUpperCase())} (${escapeHtml(order.paymentStatus)})
+      <strong>Order Status:</strong> ${escapeHtml(order.orderStatus)} · <strong>Payment:</strong> ${escapeHtml(getAutoPaymentBadge(order).badgeText)}<br/>
+      <strong>Call Confirmation:</strong> ${order.callConfirmationRequested !== false ? 'Requested (store team will call before dispatch for delivery & garment details)' : 'Not requested'}
     </p>
     ${
       trackingNumber
@@ -336,4 +334,154 @@ export async function sendOrderLifecycleEmails(
       html: customerHtml,
     });
   }
+}
+
+export async function sendReturnRequestedEmail(
+  order: Order,
+  returnReason: string,
+  photos: string[] = []
+): Promise<void> {
+  const adminEmail = getAdminNotificationEmail();
+  const safeReason = escapeHtml(returnReason);
+  const photoLinksHtml =
+    photos.length > 0
+      ? `<p style="font-size:12px;margin-top:8px;"><strong>Uploaded Photos (${photos.length}):</strong><br/>${photos
+          .map(
+            (url, idx) =>
+              `<a href="${escapeHtml(url)}" style="color:#E50914;margin-right:10px;">Photo ${idx + 1}</a>`
+          )
+          .join(' ')}</p>`
+      : '';
+
+  const summaryHtml = `
+    <p style="font-size:13px;color:#404040;">
+      <strong>Order Number:</strong> ${escapeHtml(order.orderNumber)}<br/>
+      <strong>Customer:</strong> ${escapeHtml(order.customer.name)} (${escapeHtml(order.customer.email)}, ${escapeHtml(order.customer.phone)})<br/>
+      <strong>Order Total:</strong> &#8377;${escapeHtml(order.total.toLocaleString('en-IN'))}<br/>
+      <strong>Payment Status:</strong> ${escapeHtml(getAutoPaymentBadge(order).badgeText)}
+    </p>
+    <p style="font-size:13px;margin:10px 0;padding:10px;background:#fff5f5;border-left:3px solid #E50914;">
+      <strong>Return Reason:</strong><br/>${safeReason}
+    </p>
+    ${photoLinksHtml}
+  `;
+
+  await sendEmail({
+    to: adminEmail,
+    subject: `[Return Requested ${order.orderNumber}] Review photos & approve return`,
+    replyTo: order.customer.email,
+    html: wrapEmailLayout(`Return Request: ${order.orderNumber}`, 'Return Requested', summaryHtml),
+  });
+
+  if (order.customer.email) {
+    await sendEmail({
+      to: order.customer.email,
+      subject: `Return Request Received for Order ${order.orderNumber}`,
+      html: wrapEmailLayout(
+        `Return Request Submitted (${order.orderNumber})`,
+        'Return Requested',
+        `<p style="font-size:13px;color:#404040;">Hi ${escapeHtml(order.customer.name)}, we received your return request for order <strong>${escapeHtml(order.orderNumber)}</strong>. Once admin approves it, you will receive instructions to return the product to our store or via courier.</p>${summaryHtml}`
+      ),
+    });
+  }
+}
+
+export async function sendReturnDecisionEmail(
+  order: Order,
+  decision: 'approved' | 'rejected' | 'received',
+  note: string
+): Promise<void> {
+  if (!order.customer.email) return;
+  const title =
+    decision === 'approved'
+      ? `Return Approved for Order ${order.orderNumber}`
+      : decision === 'received'
+      ? `Returned Product Received for Order ${order.orderNumber}`
+      : `Return Request Update for Order ${order.orderNumber}`;
+
+  const bodyText =
+    decision === 'approved'
+      ? `Your return request for <strong>${escapeHtml(order.orderNumber)}</strong> has been <strong>approved</strong>. Open <strong>My Orders</strong> in your account to either drop off the product at our store or enter your return courier details (Courier Name &amp; Tracking ID).`
+      : decision === 'received'
+      ? `Our store has received your returned garment for order <strong>${escapeHtml(order.orderNumber)}</strong>. Our team will now approve your refund shortly.`
+      : `Your return request for order <strong>${escapeHtml(order.orderNumber)}</strong> could not be approved.`;
+
+  await sendEmail({
+    to: order.customer.email,
+    subject: title,
+    html: wrapEmailLayout(
+      title,
+      decision.toUpperCase(),
+      `<p style="font-size:13px;color:#404040;">Hi ${escapeHtml(order.customer.name)},</p>
+       <p style="font-size:13px;color:#404040;">${bodyText}</p>
+       <p style="font-size:13px;margin:10px 0;padding:10px;background:#fafafa;border-left:3px solid #E50914;"><strong>Store Note:</strong> ${escapeHtml(note)}</p>`
+    ),
+  });
+}
+
+export async function sendReturnDispatchEmail(order: Order): Promise<void> {
+  const adminEmail = getAdminNotificationEmail();
+  const detailsHtml = `
+    <p style="font-size:13px;color:#404040;">
+      <strong>Order Number:</strong> ${escapeHtml(order.orderNumber)}<br/>
+      <strong>Customer:</strong> ${escapeHtml(order.customer.name)} (${escapeHtml(order.customer.phone)})<br/>
+      <strong>Return Mode:</strong> ${order.returnDeliveryMode === 'courier' ? 'Courier Service to Store' : 'Customer Store Drop-off'}<br/>
+      ${order.returnCourierName ? `<strong>Courier Service:</strong> ${escapeHtml(order.returnCourierName)}<br/>` : ''}
+      ${order.returnTrackingNumber ? `<strong>Return Tracking / AWB:</strong> ${escapeHtml(order.returnTrackingNumber)}<br/>` : ''}
+      ${order.returnCourierNotes ? `<strong>Customer Notes:</strong> ${escapeHtml(order.returnCourierNotes)}<br/>` : ''}
+    </p>
+  `;
+
+  await sendEmail({
+    to: adminEmail,
+    subject: `[Return Dispatched ${order.orderNumber}] ${order.returnDeliveryMode === 'courier' ? order.returnTrackingNumber : 'Store Drop-off Scheduled'}`,
+    replyTo: order.customer.email,
+    html: wrapEmailLayout(`Return Dispatch Info: ${order.orderNumber}`, order.returnStatus || 'In Transit', detailsHtml),
+  });
+}
+
+export async function sendRefundProcessedEmail(
+  order: Order,
+  amountInr: number,
+  refundStatus: string,
+  refundDetail: string
+): Promise<void> {
+  if (!order.customer.email) return;
+
+  const normalizedStatus = String(refundStatus || '').toUpperCase();
+  const isManual = isManualRefundState({
+    refundStatus: normalizedStatus,
+    refundMethod: order.refundMethod,
+    refundId: order.refundId,
+  });
+  const isCompleted = normalizedStatus === 'SUCCESS' || isManual;
+  const channelLabel = getAutoRefundChannelDetailedLabel({
+    ...order,
+    refundStatus: normalizedStatus,
+  });
+  const statusLabel = isCompleted
+    ? `Refund Processed via ${channelLabel}`
+    : `Refund Queued (${normalizedStatus || 'PENDING'})`;
+  const safeDetail = escapeHtml(refundDetail);
+
+  await sendEmail({
+    to: order.customer.email,
+    subject: `${statusLabel} for Order ${order.orderNumber} (₹${amountInr.toLocaleString('en-IN')})`,
+    html: wrapEmailLayout(
+      `${statusLabel}: ${order.orderNumber}`,
+      refundStatus || 'Refund',
+      `
+        <p style="font-size:13px;color:#404040;">Hi ${escapeHtml(order.customer.name)},</p>
+        <p style="font-size:13px;color:#404040;">
+          A refund of <strong>&#8377;${escapeHtml(amountInr.toLocaleString('en-IN'))}</strong> has been ${isCompleted ? 'completed' : 'initiated'} for order <strong>${escapeHtml(order.orderNumber)}</strong> via <strong>${escapeHtml(channelLabel)}</strong>.
+        </p>
+        <p style="font-size:13px;margin:10px 0;padding:10px;background:#f9f5ff;border-left:3px solid #6b21a8;">
+          <strong>Refund Reference:</strong> ${escapeHtml(order.refundId || 'Assigned')}<br/>
+          <strong>Refund Channel:</strong> ${escapeHtml(channelLabel)}<br/>
+          <strong>Status:</strong> ${escapeHtml(normalizedStatus || 'PROCESSED')}<br/>
+          <strong>Details:</strong> ${safeDetail}
+        </p>
+      `
+    ),
+  });
 }

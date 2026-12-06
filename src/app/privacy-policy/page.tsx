@@ -24,7 +24,7 @@ export default function PrivacyPolicyPage() {
       <section className="space-y-2">
         <h2 className="text-base font-black uppercase text-brand-black">2. Location Data Usage (Optional)</h2>
         <p>
-          Browser Geolocation coordinates are requested strictly with your explicit permission when you click to check eligibility for Local Store Pickup. Coordinates are used only to compute straight-line Haversine distance from our configured store coordinates and are never compulsory for checkout.
+          Browser Geolocation coordinates are requested strictly with your explicit permission when you click to check eligibility for In-Store Self Collection. Coordinates are used only to compute straight-line Haversine distance from our configured store coordinates and are never compulsory for checkout.
         </p>
       </section>
 

@@ -7,7 +7,6 @@ import {
   Category,
   CartItem,
   Order,
-  Coupon,
   ProductReview,
   ReviewStatus,
   Banner,
@@ -25,9 +24,8 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { apiRequest } from '@/lib/apiClient';
 import { matchesFreeShippingThreshold } from '@/lib/geo';
 import {
-  productFromRow, productToRow,
+  productFromRow,
   categoryFromRow, categoryToRow,
-  couponFromRow, couponToRow,
   reviewFromRow,
   bannerFromRow, bannerToRow,
   siteSettingsFromRow,
@@ -49,9 +47,9 @@ interface Toast {
 interface StoreContextType {
   // Products
   products: Product[];
-  addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Product;
-  updateProduct: (id: string, product: Partial<Product>) => void;
-  deleteProduct: (id: string) => void;
+  addProduct: (product: Omit<Product, 'id' | 'createdAt'>) => Promise<Product | null>;
+  updateProduct: (id: string, product: Partial<Product>) => Promise<boolean>;
+  deleteProduct: (id: string) => Promise<boolean>;
   getProductBySlug: (slug: string) => Product | undefined;
   getProductById: (id: string) => Product | undefined;
 
@@ -81,14 +79,6 @@ interface StoreContextType {
   toggleWishlist: (productId: string) => void;
   isInWishlist: (productId: string) => boolean;
 
-  // Coupons
-  coupons: Coupon[];
-  appliedCoupon: Coupon | null;
-  applyCoupon: (code: string) => { success: boolean; message: string };
-  removeCoupon: () => void;
-  addCoupon: (coupon: Coupon) => void;
-  deleteCoupon: (code: string) => void;
-
   // Delivery, Pickup & Site Settings (from Supabase via server API)
   deliveryProviders: DeliveryProvider[];
   shippingSettings: ShippingSettings;
@@ -110,7 +100,7 @@ interface StoreContextType {
     customerLatitude?: number | null;
     customerLongitude?: number | null;
     paymentMethod: PaymentMethod;
-    couponCode?: string | null;
+    callConfirmationRequested?: boolean;
     clientSubmittedShippingFee?: number;
     clientSubmittedTotal?: number;
   }) => Promise<{
@@ -289,8 +279,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [categories, setCategories] = useState<Category[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlist, setWishlist] = useState<string[]>([]);
-  const [coupons, setCoupons] = useState<Coupon[]>([]);
-  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [banners, setBanners] = useState<Banner[]>([]);
@@ -486,11 +474,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const loadRemoteData = async () => {
       try {
-        const [productsRes, categoriesRes, couponsRes, reviewsRes, bannersRes] =
+        const [productsRes, categoriesRes, reviewsRes, bannersRes] =
           await Promise.all([
             client.from('products').select('*').order('created_at', { ascending: false }),
             client.from('categories').select('*'),
-            client.from('coupons').select('*'),
             client.from('reviews').select('*').order('created_at', { ascending: false }),
             client.from('banners').select('*'),
           ]);
@@ -510,9 +497,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         if (categoriesRes.error) console.error('Failed to load categories:', categoriesRes.error);
         else setCategories((categoriesRes.data ?? []).map(categoryFromRow));
-
-        if (couponsRes.error) console.error('Failed to load coupons:', couponsRes.error);
-        else setCoupons((couponsRes.data ?? []).map(couponFromRow));
 
         if (bannersRes.error) console.error('Failed to load banners:', bannersRes.error);
         else setBanners((bannersRes.data ?? []).map(bannerFromRow));
@@ -672,74 +656,62 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (e) {}
   }, [user]);
 
-  // Products CRUD
-  const addProduct = (newProdData: Omit<Product, 'id' | 'createdAt'>): Product => {
-    const id = 'prod-' + Date.now();
-    const createdProd: Product = {
-      ...newProdData,
-      id,
-      createdAt: new Date().toISOString().split('T')[0],
-    };
-    setProducts((prev) => [createdProd, ...prev]);
+  // Products CRUD (Server-verified via /api/admin/products)
+  const addProduct = async (newProdData: Omit<Product, 'id' | 'createdAt'>): Promise<Product | null> => {
+    const res = await apiRequest<{ ok?: boolean; product?: Product; error?: string }>(
+      '/api/admin/products',
+      {
+        method: 'POST',
+        body: JSON.stringify(newProdData),
+      }
+    );
 
-    if (supabase) {
-      supabase
-        .from('products')
-        .insert({
-          ...productToRow(createdProd),
-          created_at: new Date().toISOString(),
-        })
-        .then(({ error }) => {
-          if (error) {
-            console.error('Failed to save product:', error);
-            showToast('Failed to save product to database', 'error');
-          }
-        });
+    if (!res.ok || !res.data.product) {
+      showToast(res.data.error || 'Failed to create product in database', 'error');
+      return null;
     }
 
-    showToast(`Product "${createdProd.name}" created successfully`, 'success');
+    const createdProd = res.data.product;
+    setProducts((prev) => [createdProd, ...prev.filter((p) => p.id !== createdProd.id)]);
+    showToast(`Product "${createdProd.name}" created & synced`, 'success');
     return createdProd;
   };
 
-  const updateProduct = (id: string, updated: Partial<Product>) => {
-    setProducts((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, ...updated } : p))
+  const updateProduct = async (id: string, updated: Partial<Product>): Promise<boolean> => {
+    const res = await apiRequest<{ ok?: boolean; product?: Product; error?: string }>(
+      '/api/admin/products',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ id, ...updated }),
+      }
     );
 
-    if (supabase) {
-      supabase
-        .from('products')
-        .update(productToRow(updated))
-        .eq('id', id)
-        .then(({ error }) => {
-          if (error) {
-            console.error('Failed to update product:', error);
-            showToast('Failed to update product in database', 'error');
-          }
-        });
+    if (!res.ok || !res.data.product) {
+      showToast(res.data.error || 'Failed to update product in database', 'error');
+      return false;
     }
 
-    showToast('Product updated successfully', 'success');
+    const savedProd = res.data.product;
+    setProducts((prev) => prev.map((p) => (p.id === id ? savedProd : p)));
+    showToast('Product updated & synced', 'success');
+    return true;
   };
 
-  const deleteProduct = (id: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== id));
-    setReviews((prev) => prev.filter((r) => r.productId !== id));
+  const deleteProduct = async (id: string): Promise<boolean> => {
+    const res = await apiRequest<{ ok?: boolean; error?: string }>(
+      `/api/admin/products?id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
 
-    if (supabase) {
-      supabase
-        .from('products')
-        .delete()
-        .eq('id', id)
-        .then(({ error }) => {
-          if (error) {
-            console.error('Failed to delete product:', error);
-            showToast('Failed to delete product from database', 'error');
-          }
-        });
+    if (!res.ok) {
+      showToast(res.data.error || 'Failed to delete product from database', 'error');
+      return false;
     }
 
+    setProducts((prev) => prev.filter((p) => p.id !== id));
+    setReviews((prev) => prev.filter((r) => r.productId !== id));
     showToast('Product removed', 'info');
+    return true;
   };
 
   const getProductBySlug = (slug: string) => {
@@ -871,26 +843,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const clearCart = () => {
     setCart([]);
-    setAppliedCoupon(null);
   };
 
   // Cart calculations
   const cartCount = cart.reduce((acc, item) => acc + item.quantity, 0);
   const subtotal = cart.reduce((acc, item) => acc + item.price * item.quantity, 0);
-
-  let discount = 0;
-  if (appliedCoupon) {
-    if (appliedCoupon.discountType === 'percentage') {
-      discount = Math.round((subtotal * appliedCoupon.discountValue) / 100);
-    } else {
-      discount = appliedCoupon.discountValue;
-    }
-  }
+  const discount = 0;
 
   // Estimated shipping fee preview from configured rules (authoritatively recomputed on server at checkout)
-  const qualifyingSubtotal = shippingSettings.applyAfterDiscount
-    ? Math.max(0, subtotal - discount)
-    : subtotal;
+  const qualifyingSubtotal = subtotal;
 
   const qualifiesFreeCourierPreview =
     shippingSettings.freeShippingEnabled &&
@@ -908,15 +869,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const shippingFee =
     subtotal === 0
       ? 0
-      : qualifiesFreeCourierPreview || appliedCoupon?.code === 'FREESHIP'
+      : qualifiesFreeCourierPreview
       ? 0
       : Number.isFinite(defaultPreviewCourierCharge)
       ? defaultPreviewCourierCharge
       : 0;
 
-  // Authoritative total formula: SUBTOTAL - DISCOUNTS + SHIPPING CHARGE = FINAL AMOUNT
+  // Authoritative total formula: SUBTOTAL + SHIPPING CHARGE = FINAL AMOUNT
   const tax = 0;
-  const total = Math.max(0, subtotal - discount + shippingFee);
+  const total = Math.max(0, subtotal + shippingFee);
 
   // Wishlist operations
   const toggleWishlist = (productId: string) => {
@@ -934,67 +895,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isInWishlist = (productId: string) => wishlist.includes(productId);
 
-  // Coupon operations
-  const applyCoupon = (code: string) => {
-    const cleanCode = code.trim().toUpperCase();
-    const found = coupons.find((c) => c.code.toUpperCase() === cleanCode && c.isActive);
-    if (!found) {
-      return { success: false, message: 'Invalid or expired coupon code' };
-    }
-    if (subtotal < found.minSpend) {
-      return {
-        success: false,
-        message: `Minimum spend of ₹${found.minSpend} required for this coupon`,
-      };
-    }
-    setAppliedCoupon(found);
-    showToast(`Coupon "${found.code}" applied!`, 'success');
-    return { success: true, message: `Applied: ${found.description}` };
-  };
-
-  const removeCoupon = () => {
-    setAppliedCoupon(null);
-    showToast('Coupon removed', 'info');
-  };
-
-  const addCoupon = (coupon: Coupon) => {
-    setCoupons((prev) => [...prev.filter((c) => c.code !== coupon.code), coupon]);
-
-    if (supabase) {
-      supabase
-        .from('coupons')
-        .upsert(couponToRow(coupon))
-        .then(({ error }) => {
-          if (error) {
-            console.error('Failed to save coupon:', error);
-            showToast('Failed to save coupon to database', 'error');
-          }
-        });
-    }
-
-    showToast(`Coupon ${coupon.code} created`, 'success');
-  };
-
-  const deleteCoupon = (code: string) => {
-    setCoupons((prev) => prev.filter((c) => c.code !== code));
-    if (appliedCoupon?.code === code) setAppliedCoupon(null);
-
-    if (supabase) {
-      supabase
-        .from('coupons')
-        .delete()
-        .eq('code', code)
-        .then(({ error }) => {
-          if (error) {
-            console.error('Failed to delete coupon:', error);
-            showToast('Failed to delete coupon from database', 'error');
-          }
-        });
-    }
-
-    showToast('Coupon deleted', 'info');
-  };
-
   // Orders (Server-verified creation & authenticated tracking)
   const submitVerifiedOrder: StoreContextType['submitVerifiedOrder'] = async (payload) => {
     const res = await apiRequest<{
@@ -1011,12 +911,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           color: i.color,
           quantity: i.quantity,
         })),
-        couponCode: payload.couponCode ?? appliedCoupon?.code ?? null,
         deliveryMethodCode: payload.deliveryMethodCode,
         pincode: payload.pincode ?? payload.shippingAddress.pincode,
         customerLatitude: payload.customerLatitude ?? null,
         customerLongitude: payload.customerLongitude ?? null,
         paymentMethod: payload.paymentMethod,
+        callConfirmationRequested: payload.callConfirmationRequested ?? true,
         clientSubmittedShippingFee: payload.clientSubmittedShippingFee,
         clientSubmittedTotal: payload.clientSubmittedTotal,
       }),
@@ -1410,12 +1310,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         wishlist,
         toggleWishlist,
         isInWishlist,
-        coupons,
-        appliedCoupon,
-        applyCoupon,
-        removeCoupon,
-        addCoupon,
-        deleteCoupon,
         deliveryProviders,
         shippingSettings,
         primaryStore,

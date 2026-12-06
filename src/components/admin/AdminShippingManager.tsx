@@ -338,7 +338,7 @@ export const AdminShippingManager: React.FC<Props> = ({ onConfigUpdated }) => {
           )}
           {!serviceRoleConfigured && (
             <p>
-              Add <code>SUPABASE_SERVICE_ROLE_KEY</code> to <code>.env.local</code> (and Cloudflare environment variables) to enable admin server writes.
+              Add <code>SUPABASE_SECRET_KEY</code> (or <code>SUPABASE_SERVICE_ROLE_KEY</code>) to <code>.env.local</code> and Cloudflare Worker runtime secrets to enable admin server writes.
             </p>
           )}
         </div>
@@ -516,16 +516,6 @@ export const AdminShippingManager: React.FC<Props> = ({ onConfigUpdated }) => {
                 <option value="gte">Greater than or equal (&gt;= ₹{settings.freeShippingThreshold})</option>
               </select>
             </div>
-
-            <label className="flex items-center gap-2 p-3 border border-neutral-200 bg-neutral-50 cursor-pointer font-bold">
-              <input
-                type="checkbox"
-                checked={settings.applyAfterDiscount}
-                onChange={(e) => setSettings({ ...settings, applyAfterDiscount: e.target.checked })}
-                className="accent-brand-red"
-              />
-              <span>Apply Threshold After Coupons</span>
-            </label>
           </div>
 
           <div>

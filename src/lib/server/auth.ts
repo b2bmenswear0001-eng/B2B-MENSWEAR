@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { User } from '@supabase/supabase-js';
+import { getFirstServerEnv } from './env';
 import { createAnonOrUserClient, createServiceRoleClient } from './supabaseAdmin';
 
 export function extractBearerToken(req: NextRequest): string | null {
@@ -47,13 +48,10 @@ export async function requireAdminUser(req: NextRequest): Promise<{
     return { ok: false, status: 401, error: error || 'Authentication required' };
   }
 
-  const configuredAdminEmail = (
-    process.env.ADMIN_EMAIL ||
-    process.env.NEXT_PUBLIC_ADMIN_EMAIL ||
+  const configuredAdminEmail = getFirstServerEnv(
+    ['ADMIN_EMAIL', 'NEXT_PUBLIC_ADMIN_EMAIL'],
     'b2bmenswear0001@gmail.com'
-  )
-    .trim()
-    .toLowerCase();
+  ).toLowerCase();
 
   const userEmail = (user.email || '').trim().toLowerCase();
   const isEmailConfirmed = Boolean(user.email_confirmed_at || user.confirmed_at);

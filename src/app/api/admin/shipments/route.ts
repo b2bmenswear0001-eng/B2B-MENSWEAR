@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
 
     if (!ALLOWED_PROVIDERS.includes(providerCode)) {
       return NextResponse.json(
-        { error: 'Please select a valid courier provider or local pickup.' },
+        { error: 'Please select a valid courier provider or in-store self collection.' },
         { status: 400 }
       );
     }
@@ -89,6 +89,23 @@ export async function POST(req: NextRequest) {
       else if (shipmentStatus === 'Out for Delivery') nextOrderStatus = 'Out for Delivery';
     }
 
+    if (nextOrderStatus === 'Pending Payment') {
+      const { data: existingOrder } = await serviceClient
+        .from('orders')
+        .select('payment_status')
+        .eq('id', orderId)
+        .maybeSingle();
+      if (
+        existingOrder &&
+        (existingOrder.payment_status === 'paid' || existingOrder.payment_status === 'refunded')
+      ) {
+        return NextResponse.json(
+          { error: 'Paid or refunded orders cannot be moved back to Pending Payment.' },
+          { status: 400 }
+        );
+      }
+    }
+
     const { error: rpcErr } = await serviceClient.rpc('update_order_shipment_atomic', {
       p_order_id: orderId,
       p_provider_code: providerCode,
@@ -100,7 +117,7 @@ export async function POST(req: NextRequest) {
       p_event_description:
         eventDescription ||
         (action === 'mark_as_shipped'
-          ? `Dispatched manually via ${providerCode.replace(/_/g, ' ')}. Tracking: ${trackingNumber || 'Local Pickup'}`
+          ? `Dispatched manually via ${providerCode.replace(/_/g, ' ')}. Tracking: ${trackingNumber || 'In-Store Self Collection'}`
           : `Shipment status updated to ${shipmentStatus}`),
       p_order_status: nextOrderStatus || '',
       p_admin_user_id: auth.user.id,

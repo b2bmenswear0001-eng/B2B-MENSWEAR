@@ -180,7 +180,7 @@ export default function AboutPage() {
             </div>
             <div>
               <span className="text-3xl sm:text-4xl font-black text-white font-display block">5 KM</span>
-              <span className="text-xs uppercase font-bold text-neutral-400 mt-1 block">Free Local Store Pickup</span>
+              <span className="text-xs uppercase font-bold text-neutral-400 mt-1 block">In-Store Self Collection</span>
             </div>
           </div>
         </div>

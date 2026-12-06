@@ -11,12 +11,12 @@ export default function CancellationPolicyPage() {
     <PolicyPageLayout
       badge="ORDER MODIFICATIONS"
       title="Cancellation Policy"
-      subtitle="Terms governing order cancellation prior to manual courier booking or store pickup handover."
+      subtitle="Terms governing order cancellation prior to manual courier booking or in-store self collection handover."
     >
       <section className="space-y-2">
         <h2 className="text-base font-black uppercase text-brand-black">1. Pre-Dispatch Cancellations</h2>
         <p>
-          Orders may be requested for cancellation before our fulfillment team books the parcel with the courier provider or marks a Local Store Pickup order as picked up.
+          Orders may be requested for cancellation before our fulfillment team books the parcel with the courier provider or marks an In-Store Self Collection order as picked up.
           {siteSettings.cancellationWindowHours != null
             ? ` Currently configured cancellation request window: within ${siteSettings.cancellationWindowHours} hours of order placement (prior to dispatch).`
             : ' Contact our store support team promptly with your Order Number before shipment booking.'}

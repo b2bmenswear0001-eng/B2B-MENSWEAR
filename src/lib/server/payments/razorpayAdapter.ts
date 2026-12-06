@@ -1,4 +1,5 @@
 import { constantTimeEqual, hmacSha256Hex } from '@/lib/server/crypto';
+import { getFirstServerEnv, getServerEnv } from '@/lib/server/env';
 import {
   CreateGatewayOrderInput,
   CreateGatewayOrderResult,
@@ -24,9 +25,9 @@ export class RazorpayAdapter implements PaymentProvider {
   readonly name = 'razorpay' as const;
 
   private getCredentials() {
-    const keyId = (process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || '').trim();
-    const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
-    const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+    const keyId = getFirstServerEnv(['RAZORPAY_KEY_ID', 'NEXT_PUBLIC_RAZORPAY_KEY_ID']);
+    const keySecret = getServerEnv('RAZORPAY_KEY_SECRET');
+    const webhookSecret = getServerEnv('RAZORPAY_WEBHOOK_SECRET');
     return { keyId, keySecret, webhookSecret };
   }
 

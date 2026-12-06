@@ -165,6 +165,7 @@ export async function POST(req: NextRequest) {
     const isGatewayMethod = paymentMethod === 'razorpay' || paymentMethod === 'cashfree';
     const initialOrderStatus: OrderStatus = isGatewayMethod ? 'Pending Payment' : 'Processing';
     const initialPaymentStatus = 'pending';
+    const callConfirmationRequested = body.callConfirmationRequested !== false;
 
     const { error: rpcErr } = await serviceClient.rpc('create_verified_order', {
       p_order_id: orderId,
@@ -182,7 +183,7 @@ export async function POST(req: NextRequest) {
         street:
           String(shippingAddress.street || '').trim() ||
           quote.deliverySnapshot.pickupAddress ||
-          'Local Store Pickup',
+          'In-Store Self Collection',
         city: String(shippingAddress.city || '').trim(),
         state: String(shippingAddress.state || '').trim(),
         pincode: quote.deliverySnapshot.pincode || pincode || '',
@@ -221,6 +222,11 @@ export async function POST(req: NextRequest) {
       const status = /Insufficient stock/i.test(rpcErr.message) ? 409 : 400;
       return NextResponse.json({ error: rpcErr.message }, { status });
     }
+
+    await serviceClient
+      .from('orders')
+      .update({ call_confirmation_requested: callConfirmationRequested })
+      .eq('id', orderId);
 
     const { data: createdRow, error: fetchErr } = await serviceClient
       .from('orders')

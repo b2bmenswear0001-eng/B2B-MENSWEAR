@@ -499,8 +499,8 @@ export default function ProductDetailPage() {
               </div>
               <div className="p-2 bg-neutral-50 border border-neutral-200">
                 <ShieldCheck className="w-4 h-4 text-brand-red mx-auto mb-1" />
-                <span className="font-bold text-neutral-900 block">Local Pickup</span>
-                <span>Free within {shippingSettings.pickupRadiusKm} KM</span>
+                <span className="font-bold text-neutral-900 block">In-Store Collection</span>
+                <span>Self-collect within {shippingSettings.pickupRadiusKm} KM</span>
               </div>
             </div>
           </div>

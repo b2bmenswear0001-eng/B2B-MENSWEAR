@@ -222,11 +222,7 @@ export function computeCourierChargeForOrder(params: {
   settings: ShippingSettings;
   couponCode?: string | null;
 }): { finalCharge: number; freeShippingApplied: boolean } {
-  const { baseCharge, providerCode, subtotal, discount, settings, couponCode } = params;
-
-  if (couponCode && couponCode.toUpperCase() === 'FREESHIP') {
-    return { finalCharge: 0, freeShippingApplied: true };
-  }
+  const { baseCharge, providerCode, subtotal, settings } = params;
 
   if (!settings.freeShippingEnabled) {
     return { finalCharge: baseCharge, freeShippingApplied: false };
@@ -237,9 +233,7 @@ export function computeCourierChargeForOrder(params: {
     return { finalCharge: baseCharge, freeShippingApplied: false };
   }
 
-  const qualifyingAmount = settings.applyAfterDiscount
-    ? Math.max(0, subtotal - discount)
-    : Math.max(0, subtotal);
+  const qualifyingAmount = Math.max(0, subtotal);
 
   const qualifies = matchesFreeShippingThreshold(
     qualifyingAmount,
@@ -460,7 +454,7 @@ export async function evaluateLocalPickupEligibility(params: {
   if (!settings.pickupEnabled || !primaryStore.isActive) {
     return {
       eligible: false,
-      reason: 'Local Store Pickup is currently disabled by store administration.',
+      reason: 'In-Store Self Collection is currently disabled by store administration.',
       distanceKm: null,
       radiusKm: effectiveRadiusKm,
       store: primaryStore,
@@ -471,7 +465,7 @@ export async function evaluateLocalPickupEligibility(params: {
   if (!isValidLatitude(primaryStore.latitude) || !isValidLongitude(primaryStore.longitude)) {
     return {
       eligible: false,
-      reason: 'Store pickup coordinates have not been configured in Admin yet.',
+      reason: 'Store collection coordinates have not been configured in Admin yet.',
       distanceKm: null,
       radiusKm: effectiveRadiusKm,
       store: primaryStore,
@@ -482,7 +476,7 @@ export async function evaluateLocalPickupEligibility(params: {
   if (!isValidLatitude(params.latitude) || !isValidLongitude(params.longitude)) {
     return {
       eligible: false,
-      reason: `Allow browser location access to verify if you are within ${effectiveRadiusKm} KM for free Local Store Pickup.`,
+      reason: `Allow browser location access to verify if you are within ${effectiveRadiusKm} KM for In-Store Self Collection.`,
       distanceKm: null,
       radiusKm: effectiveRadiusKm,
       store: primaryStore,
@@ -502,8 +496,8 @@ export async function evaluateLocalPickupEligibility(params: {
   return {
     eligible,
     reason: eligible
-      ? `You are ${distanceKm} KM from ${primaryStore.storeName} (within ${effectiveRadiusKm} KM) — Free Local Store Pickup is available!`
-      : `You are ${distanceKm} KM away, outside our ${effectiveRadiusKm} KM Local Store Pickup radius. Please choose a courier delivery method.`,
+      ? `You are ${distanceKm} KM from ${primaryStore.storeName} (within ${effectiveRadiusKm} KM) — In-Store Self Collection is available!`
+      : `You are ${distanceKm} KM away, outside our ${effectiveRadiusKm} KM In-Store Self Collection radius. Please choose a courier delivery method.`,
     distanceKm,
     radiusKm: effectiveRadiusKm,
     store: primaryStore,
@@ -590,37 +584,9 @@ export async function calculateAuthoritativeOrderQuote(params: {
 
   subtotal = Math.round(subtotal * 100) / 100;
 
-  // Validate coupon against DB
-  let discount = 0;
-  let validatedCouponCode: string | null = null;
-  if (couponCode && couponCode.trim()) {
-    const cleanCode = couponCode.trim().toUpperCase();
-    const { data: couponRow } = await client
-      .from('coupons')
-      .select('*')
-      .eq('code', cleanCode)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (!couponRow) {
-      return { ok: false, status: 400, error: `Coupon code "${cleanCode}" is invalid or inactive.` };
-    }
-    const minSpend = Number(couponRow.min_spend) || 0;
-    if (subtotal < minSpend) {
-      return {
-        ok: false,
-        status: 400,
-        error: `Minimum purchase of ₹${minSpend} required for coupon "${cleanCode}".`,
-      };
-    }
-
-    validatedCouponCode = couponRow.code;
-    if (couponRow.discount_type === 'percentage') {
-      discount = Math.round(((subtotal * Number(couponRow.discount_value)) / 100) * 100) / 100;
-    } else {
-      discount = Math.min(subtotal, Number(couponRow.discount_value) || 0);
-    }
-  }
+  const discount = 0;
+  const validatedCouponCode: string | null = null;
+  void couponCode;
 
   const { settings } = await loadShippingContext();
   const freeShippingRuleSummary = settings.freeShippingEnabled
@@ -637,7 +603,7 @@ export async function calculateAuthoritativeOrderQuote(params: {
       return {
         ok: false,
         status: 400,
-        error: pickupCheck.reason || 'Local Store Pickup is not eligible for your location.',
+        error: pickupCheck.reason || 'In-Store Self Collection is not eligible for your location.',
       };
     }
 
@@ -654,19 +620,19 @@ export async function calculateAuthoritativeOrderQuote(params: {
         shippingFee: 0,
         baseShippingFee: 0,
         freeShippingApplied: true,
-        freeShippingRuleSummary: 'Local Store Pickup is always free',
+        freeShippingRuleSummary: 'In-Store Self Collection (Customer collects at store)',
         tax,
         total,
         deliveryMethodCode: 'local_pickup',
-        deliveryMethodName: `Local Store Pickup — ${pickupCheck.store.storeName}`,
+        deliveryMethodName: `In-Store Self Collection — ${pickupCheck.store.storeName}`,
         deliverySnapshot: {
           methodCode: 'local_pickup',
-          methodName: `Local Store Pickup — ${pickupCheck.store.storeName}`,
+          methodName: `In-Store Self Collection — ${pickupCheck.store.storeName}`,
           pincode: params.pincode ? normalizePincode(params.pincode) : pickupCheck.store.pincode,
           baseCharge: 0,
           appliedCharge: 0,
           freeShippingApplied: true,
-          freeShippingRuleSummary: 'Free Local Store Pickup within configured store radius',
+          freeShippingRuleSummary: 'In-Store Self Collection within configured store radius (collect in person)',
           courierCostBorneByStore: false,
           pickupStoreId: pickupCheck.store.id,
           pickupStoreName: pickupCheck.store.storeName,

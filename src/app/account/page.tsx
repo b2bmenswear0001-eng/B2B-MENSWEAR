@@ -6,7 +6,10 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useStore } from '@/context/StoreContext';
 import { supabase } from '@/lib/supabase';
+import { apiRequest } from '@/lib/apiClient';
+import { openCashfreeModalCheckout } from '@/lib/cashfreeClient';
 import { buildSafeTrackingLink } from '@/lib/geo';
+import { getAutoPaymentBadge, getAutoReturnSummaryText } from '@/lib/orderStatus';
 import { 
   User, 
   Package, 
@@ -28,7 +31,13 @@ import {
   Mail,
   Loader2,
   Copy,
-  ExternalLink
+  ExternalLink,
+  PhoneCall,
+  RotateCcw,
+  CreditCard,
+  Camera,
+  Upload,
+  Store
 } from 'lucide-react';
 import { CustomerAddress, Order } from '@/types';
 
@@ -55,6 +64,7 @@ function AccountContent() {
     setDefaultAddress,
     orders, 
     deliveryProviders,
+    primaryStore,
     refreshMyOrders,
     wishlist, 
     toggleWishlist, 
@@ -115,8 +125,27 @@ function AccountContent() {
   const [newAddrLandmark, setNewAddrLandmark] = useState('');
   const [newAddrType, setNewAddrType] = useState<'home' | 'work'>('home');
 
-  // Tracking modal
+  // Tracking, Cashfree retry, Return request & Return dispatch modals
   const [trackingOrder, setTrackingOrder] = useState<Order | null>(null);
+  const [returnModalOrder, setReturnModalOrder] = useState<Order | null>(null);
+  const [returnReasonInput, setReturnReasonInput] = useState('');
+  const [returnHasDamage, setReturnHasDamage] = useState(false);
+  const [returnPhotosInput, setReturnPhotosInput] = useState<string[]>([]);
+  const [isUploadingReturnPhoto, setIsUploadingReturnPhoto] = useState(false);
+  const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
+
+  const [dispatchModalOrder, setDispatchModalOrder] = useState<Order | null>(null);
+  const [dispatchMode, setDispatchMode] = useState<'courier' | 'self_dropoff'>('courier');
+  const [dispatchCourierName, setDispatchCourierName] = useState('');
+  const [dispatchTrackingNumber, setDispatchTrackingNumber] = useState('');
+  const [dispatchNotes, setDispatchNotes] = useState('');
+  const [isSubmittingDispatch, setIsSubmittingDispatch] = useState(false);
+
+  const [retryingPaymentOrderId, setRetryingPaymentOrderId] = useState<string | null>(null);
+  const verifiedReturnOrderRef = React.useRef<string | null>(null);
+
+  const returnOrderIdParam = searchParams.get('order');
+  const cfOrderIdParam = searchParams.get('cf_order_id');
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
@@ -124,6 +153,241 @@ function AccountContent() {
       setActiveTab(tabParam as any);
     }
   }, [searchParams]);
+
+  // Verify Cashfree payment automatically if returning from hosted/redirect flow
+  useEffect(() => {
+    if (!authReady || !user || !returnOrderIdParam) return;
+    if (verifiedReturnOrderRef.current === returnOrderIdParam) return;
+    verifiedReturnOrderRef.current = returnOrderIdParam;
+
+    apiRequest<{ verified?: boolean; status?: string }>('/api/payments/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: 'cashfree',
+        orderId: returnOrderIdParam,
+        gatewayOrderId: cfOrderIdParam || undefined,
+      }),
+    })
+      .then((res) => {
+        if (res.ok && res.data.verified) {
+          showToast('Cashfree payment verified and order confirmed!', 'success');
+        }
+        refreshMyOrders();
+      })
+      .catch(() => {});
+  }, [authReady, user, returnOrderIdParam, cfOrderIdParam, refreshMyOrders, showToast]);
+
+  const handleRetryCashfreePayment = async (order: Order) => {
+    if (retryingPaymentOrderId) return;
+    setRetryingPaymentOrderId(order.id);
+    try {
+      const gwRes = await apiRequest<{
+        ok: boolean;
+        active: boolean;
+        gatewayOrderId?: string;
+        paymentSessionId?: string;
+        checkoutPayload?: { environment?: string; alreadyPaid?: boolean };
+        error?: string;
+      }>('/api/payments/create-order', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: 'cashfree',
+          orderId: order.id,
+          returnUrl: `${window.location.origin}/account?order=${encodeURIComponent(order.id)}&cf_order_id={order_id}`,
+        }),
+      });
+
+      if (gwRes.ok && gwRes.data.checkoutPayload?.alreadyPaid) {
+        const verifyAlready = await apiRequest<{ verified?: boolean }>('/api/payments/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: 'cashfree',
+            orderId: order.id,
+            gatewayOrderId: gwRes.data.gatewayOrderId,
+          }),
+        });
+        if (verifyAlready.ok && verifyAlready.data.verified) {
+          showToast(`Payment verified for Order #${order.orderNumber}!`, 'success');
+          await refreshMyOrders();
+          return;
+        }
+      }
+
+      if (!gwRes.ok || !gwRes.data.active || !gwRes.data.paymentSessionId || !gwRes.data.gatewayOrderId) {
+        showToast(gwRes.data.error || 'Cashfree gateway unavailable right now.', 'error');
+        return;
+      }
+
+      const cfResult = await openCashfreeModalCheckout({
+        paymentSessionId: gwRes.data.paymentSessionId,
+        environment: gwRes.data.checkoutPayload?.environment,
+      });
+
+      if (cfResult?.error) {
+        showToast(cfResult.error.message || 'Payment window closed before completion.', 'info');
+      }
+
+      const verifyRes = await apiRequest<{ verified?: boolean; error?: string }>('/api/payments/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: 'cashfree',
+          orderId: order.id,
+          gatewayOrderId: gwRes.data.gatewayOrderId,
+        }),
+      });
+
+      if (verifyRes.ok && verifyRes.data.verified) {
+        showToast(`Payment verified for Order #${order.orderNumber}!`, 'success');
+      } else {
+        showToast(verifyRes.data.error || 'Payment not confirmed yet.', 'info');
+      }
+      await refreshMyOrders();
+    } finally {
+      setRetryingPaymentOrderId(null);
+    }
+  };
+
+  const handleUploadReturnPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remainingSlots = Math.max(0, 4 - returnPhotosInput.length);
+    const batch = files.slice(0, remainingSlots);
+    if (batch.length === 0) {
+      showToast('Maximum 4 photos per return request.', 'info');
+      return;
+    }
+
+    setIsUploadingReturnPhoto(true);
+    try {
+      let token = '';
+      if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        token = data?.session?.access_token || '';
+      }
+
+      const uploadedUrls: string[] = [];
+      for (const file of batch) {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/orders/return-photo', {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: fd,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.url) {
+          showToast(data.error || `Failed uploading ${file.name}`, 'error');
+        } else {
+          uploadedUrls.push(String(data.url));
+        }
+      }
+
+      if (uploadedUrls.length > 0) {
+        setReturnPhotosInput((prev) => [...prev, ...uploadedUrls]);
+        showToast(`Uploaded ${uploadedUrls.length} photo(s)`, 'success');
+      }
+    } finally {
+      setIsUploadingReturnPhoto(false);
+    }
+  };
+
+  const handleSubmitReturnRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnModalOrder || isSubmittingReturn) return;
+    if (returnReasonInput.trim().length < 5) {
+      showToast('Please describe the return reason (minimum 5 characters).', 'error');
+      return;
+    }
+    if (returnHasDamage && returnPhotosInput.length === 0) {
+      showToast('Please upload at least 1 photo of the damaged/defective product.', 'error');
+      return;
+    }
+
+    setIsSubmittingReturn(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; message?: string; error?: string }>(
+        '/api/orders/return-request',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            orderId: returnModalOrder.id,
+            reason: returnReasonInput.trim(),
+            hasDamage: returnHasDamage,
+            photos: returnPhotosInput,
+          }),
+        }
+      );
+
+      if (!res.ok || !res.data.ok) {
+        showToast(res.data.error || 'Could not submit return request.', 'error');
+        return;
+      }
+
+      showToast(res.data.message || 'Return request submitted!', 'success');
+      setReturnModalOrder(null);
+      setReturnReasonInput('');
+      setReturnHasDamage(false);
+      setReturnPhotosInput([]);
+      await refreshMyOrders();
+    } finally {
+      setIsSubmittingReturn(false);
+    }
+  };
+
+  const handleOpenDispatchModal = (order: Order) => {
+    setDispatchModalOrder(order);
+    setDispatchMode(order.returnDeliveryMode === 'self_dropoff' ? 'self_dropoff' : 'courier');
+    setDispatchCourierName(
+      order.returnCourierName && order.returnCourierName !== 'Customer Self Store Drop-off'
+        ? order.returnCourierName
+        : ''
+    );
+    setDispatchTrackingNumber(order.returnTrackingNumber || '');
+    setDispatchNotes(order.returnCourierNotes || '');
+  };
+
+  const handleSubmitReturnDispatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchModalOrder || isSubmittingDispatch) return;
+
+    if (
+      dispatchMode === 'courier' &&
+      (dispatchCourierName.trim().length < 2 || dispatchTrackingNumber.trim().length < 3)
+    ) {
+      showToast('Enter courier company name and tracking/AWB number.', 'error');
+      return;
+    }
+
+    setIsSubmittingDispatch(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; message?: string; error?: string }>(
+        '/api/orders/return-dispatch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            orderId: dispatchModalOrder.id,
+            deliveryMode: dispatchMode,
+            courierName: dispatchCourierName.trim(),
+            trackingNumber: dispatchTrackingNumber.trim(),
+            courierNotes: dispatchNotes.trim(),
+          }),
+        }
+      );
+
+      if (!res.ok || !res.data.ok) {
+        showToast(res.data.error || 'Could not save return dispatch details.', 'error');
+        return;
+      }
+
+      showToast(res.data.message || 'Return dispatch details saved!', 'success');
+      setDispatchModalOrder(null);
+      await refreshMyOrders();
+    } finally {
+      setIsSubmittingDispatch(false);
+    }
+  };
 
   // Verify custom-domain recovery token_hash links (?token_hash=...&type=recovery)
   useEffect(() => {
@@ -784,17 +1048,31 @@ function AccountContent() {
                               </div>
                               <div>
                                 <span className="text-[10px] uppercase font-bold text-neutral-400 block">Payment Status</span>
-                                <span
-                                  className={`font-bold uppercase ${
-                                    order.paymentStatus === 'paid'
-                                      ? 'text-green-700'
-                                      : order.paymentStatus === 'failed'
-                                      ? 'text-red-600'
-                                      : 'text-amber-700'
-                                  }`}
-                                >
-                                  {order.paymentMethod} ({order.paymentStatus})
-                                </span>
+                                {(() => {
+                                  const badge = getAutoPaymentBadge(order);
+                                  return (
+                                    <div>
+                                      <span
+                                        className={`font-bold uppercase ${
+                                          badge.tone === 'green'
+                                            ? 'text-green-700'
+                                            : badge.tone === 'purple'
+                                            ? 'text-purple-700'
+                                            : badge.tone === 'red'
+                                            ? 'text-red-600'
+                                            : 'text-amber-700'
+                                        }`}
+                                      >
+                                        {badge.badgeText}
+                                      </span>
+                                      {badge.sublabel && (
+                                        <span className="block text-[10px] text-neutral-500 font-medium">
+                                          {badge.sublabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </div>
 
@@ -832,6 +1110,52 @@ function AccountContent() {
                                 <Truck className="w-3.5 h-3.5 text-brand-red" />
                                 {trackNo ? 'TRACK PACKAGE Details' : 'Order & Shipment Status'}
                               </button>
+
+                              {order.paymentMethod === 'cashfree' &&
+                                order.paymentStatus === 'pending' &&
+                                order.orderStatus !== 'Cancelled' && (
+                                  <button
+                                    type="button"
+                                    disabled={retryingPaymentOrderId === order.id}
+                                    onClick={() => handleRetryCashfreePayment(order)}
+                                    className="btn-red py-1.5 px-3 text-[10px] uppercase font-bold flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <CreditCard className="w-3.5 h-3.5" />
+                                    {retryingPaymentOrderId === order.id ? 'Opening...' : 'Pay / Verify Cashfree'}
+                                  </button>
+                                )}
+
+                              {order.orderStatus === 'Delivered' &&
+                                (!order.returnStatus || order.returnStatus === 'Rejected') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReturnModalOrder(order);
+                                      setReturnReasonInput('');
+                                      setReturnHasDamage(false);
+                                      setReturnPhotosInput([]);
+                                    }}
+                                    className="border border-rose-600 text-rose-700 hover:bg-rose-600 hover:text-white py-1.5 px-3 text-[10px] uppercase font-bold flex items-center gap-1 transition-colors"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    {order.returnStatus === 'Rejected' ? 'Re-Request Return' : 'Request Return'}
+                                  </button>
+                                )}
+
+                              {['Approved', 'In Transit', 'Dropoff Scheduled'].includes(
+                                order.returnStatus || ''
+                              ) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDispatchModal(order)}
+                                  className="border border-blue-700 bg-blue-50 text-blue-800 hover:bg-blue-700 hover:text-white py-1.5 px-3 text-[10px] uppercase font-bold flex items-center gap-1 transition-colors"
+                                >
+                                  <Truck className="w-3.5 h-3.5" />
+                                  {order.returnStatus === 'Approved'
+                                    ? 'Enter Return Courier / Drop-off'
+                                    : 'Update Return Dispatch'}
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -869,6 +1193,12 @@ function AccountContent() {
                                       order.shippingPincode || order.shippingAddress.pincode || ''
                                     }`}
                               </span>
+                              <span className="inline-flex items-center gap-1 text-[10px] text-neutral-600 mt-1">
+                                <PhoneCall className="w-3 h-3 text-brand-red" />
+                                {order.callConfirmationRequested !== false
+                                  ? 'Pre-dispatch call confirmation requested'
+                                  : 'Pre-dispatch call opted out'}
+                              </span>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-3">
@@ -890,6 +1220,86 @@ function AccountContent() {
                               )}
                             </div>
                           </div>
+
+                          {(order.orderStatus === 'Returned' ||
+                            Boolean(order.returnStatus) ||
+                            order.paymentStatus === 'refunded') && (
+                            <div className="px-4 py-3 bg-purple-50 border-t border-purple-200 text-[11px] text-purple-900 space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <strong className="uppercase">Return &amp; Refund Status:</strong>{' '}
+                                  {getAutoReturnSummaryText(order, formatPrice, primaryStore.storeName)}
+                                </div>
+                                {order.returnStatus && (
+                                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase bg-white border border-purple-300 text-purple-900">
+                                    Return: {order.returnStatus}
+                                  </span>
+                                )}
+                              </div>
+
+                              {order.returnStatus === 'Approved' && primaryStore.address && (
+                                <div className="p-2.5 bg-white border border-purple-200 text-neutral-700 space-y-1">
+                                  <span className="font-bold uppercase text-[10px] text-purple-900 block">
+                                    Store Return Address (Self Drop-off or Courier Destination)
+                                  </span>
+                                  <span>
+                                    {primaryStore.storeName}, {primaryStore.address}, {primaryStore.city},{' '}
+                                    {primaryStore.state} — {primaryStore.pincode}
+                                    {primaryStore.contactPhone ? ` · Phone: ${primaryStore.contactPhone}` : ''}
+                                  </span>
+                                </div>
+                              )}
+
+                              {order.returnPhotos && order.returnPhotos.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  <span className="text-[10px] font-bold uppercase text-purple-800">
+                                    Uploaded Photos:
+                                  </span>
+                                  {order.returnPhotos.map((photoUrl, pIdx) => (
+                                    <a
+                                      key={pIdx}
+                                      href={photoUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="relative w-12 h-12 border border-purple-300 bg-white overflow-hidden hover:opacity-80"
+                                      title={`View uploaded return photo ${pIdx + 1}`}
+                                    >
+                                      <Image src={photoUrl} alt={`Return photo ${pIdx + 1}`} fill className="object-cover" />
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+
+                              {order.returnReason && (
+                                <span className="block text-purple-800">
+                                  <strong>Your Reason:</strong> {order.returnReason}
+                                </span>
+                              )}
+                              {order.returnAdminNote && (
+                                <span className="block text-purple-800">
+                                  <strong>Store Review Note:</strong> {order.returnAdminNote}
+                                </span>
+                              )}
+                              {order.returnDeliveryMode === 'courier' && order.returnTrackingNumber && (
+                                <span className="block font-mono text-[10px] text-purple-900">
+                                  Return Courier: {order.returnCourierName} · AWB: {order.returnTrackingNumber}
+                                </span>
+                              )}
+                              {order.refundId && (
+                                <span className="block text-[10px] font-mono text-purple-800">
+                                  Refund Ref: {order.refundId}
+                                  {order.refundReference && order.refundReference !== order.refundId
+                                    ? ` · Payout Ref: ${order.refundReference}`
+                                    : ''}
+                                </span>
+                              )}
+                              {order.refundReason && (
+                                <span className="block text-purple-700">
+                                  <strong>Refund Details:</strong> {order.refundReason}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1279,6 +1689,316 @@ function AccountContent() {
           </div>
         );
       })()}
+
+      {/* Request Return Modal (Reason + Damage Photo Upload) */}
+      {returnModalOrder && (
+        <div className="fixed inset-0 z-50 overflow-y-auto animate-fade-in flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => !isSubmittingReturn && setReturnModalOrder(null)}
+          />
+          <div className="relative bg-white w-full max-w-lg p-6 sm:p-8 shadow-2xl border border-neutral-300 z-10 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-4 border-b border-neutral-200">
+              <div>
+                <h3 className="text-base font-black uppercase text-brand-black">
+                  Request Garment Return
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Order #{returnModalOrder.orderNumber} · {formatPrice(returnModalOrder.total)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingReturn}
+                onClick={() => setReturnModalOrder(null)}
+              >
+                <X className="w-5 h-5 text-neutral-400 hover:text-black" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReturnRequest} className="mt-4 space-y-4 text-xs">
+              <div className="p-3 bg-neutral-50 border border-neutral-200 text-[11px] text-neutral-600 leading-relaxed">
+                <strong>Step 1:</strong> Submit your reason and damage/condition photos. Once admin approves, return the item directly to our store or by courier, and enter your tracking ID. Refund is issued once the store receives and verifies the product.
+              </div>
+
+              <div>
+                <label className="font-bold uppercase text-brand-black block mb-1.5">
+                  Return Category
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReturnHasDamage(false)}
+                    className={`p-2.5 border font-bold uppercase text-[10px] text-center ${
+                      !returnHasDamage
+                        ? 'border-brand-black bg-brand-black text-white'
+                        : 'border-neutral-300 text-neutral-700'
+                    }`}
+                  >
+                    Size / Fit / Other
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReturnHasDamage(true)}
+                    className={`p-2.5 border font-bold uppercase text-[10px] text-center ${
+                      returnHasDamage
+                        ? 'border-brand-red bg-red-50 text-brand-red'
+                        : 'border-neutral-300 text-neutral-700'
+                    }`}
+                  >
+                    Damaged / Defective Item
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold uppercase text-brand-black block mb-1">
+                  Reason for Return *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={5}
+                  value={returnReasonInput}
+                  onChange={(e) => setReturnReasonInput(e.target.value)}
+                  placeholder="Describe size issue, stitching/fabric defect, or parcel damage clearly..."
+                  className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="font-bold uppercase text-brand-black">
+                    Photos of Damage / Garment Tags {returnHasDamage ? '*' : '(Optional, up to 4)'}
+                  </label>
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 border border-brand-black text-[10px] font-bold uppercase cursor-pointer ${
+                      isUploadingReturnPhoto || returnPhotosInput.length >= 4
+                        ? 'opacity-50 pointer-events-none'
+                        : 'hover:bg-brand-black hover:text-white'
+                    }`}
+                  >
+                    {isUploadingReturnPhoto ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5" />
+                    )}
+                    {isUploadingReturnPhoto ? 'Uploading...' : 'Upload Photos'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
+                      multiple
+                      className="hidden"
+                      disabled={isUploadingReturnPhoto || returnPhotosInput.length >= 4}
+                      onChange={handleUploadReturnPhotos}
+                    />
+                  </label>
+                </div>
+
+                {returnPhotosInput.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 p-2.5 bg-neutral-50 border border-neutral-200">
+                    {returnPhotosInput.map((url, idx) => (
+                      <div key={idx} className="relative w-16 h-16 border border-neutral-300 bg-white">
+                        <Image src={url} alt={`Return photo ${idx + 1}`} fill className="object-cover" />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReturnPhotosInput((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-brand-red text-white flex items-center justify-center text-[10px]"
+                          title="Remove photo"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-neutral-500 p-2.5 border border-dashed border-neutral-300 bg-neutral-50">
+                    {returnHasDamage
+                      ? 'Please upload clear photo(s) showing any tear, stain, or wrong garment before sending back.'
+                      : 'Upload photos if applicable (max 5 MB per photo).'}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingReturn || isUploadingReturnPhoto}
+                  onClick={() => setReturnModalOrder(null)}
+                  className="flex-1 btn-outline py-2.5 text-xs text-center"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingReturn || isUploadingReturnPhoto}
+                  className="flex-1 btn-red py-2.5 text-xs text-center font-bold uppercase disabled:opacity-50"
+                >
+                  {isSubmittingReturn ? 'Submitting...' : 'Submit Return Request'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Return Dispatch / Courier Details Modal (Once Admin Approved) */}
+      {dispatchModalOrder && (
+        <div className="fixed inset-0 z-50 overflow-y-auto animate-fade-in flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => !isSubmittingDispatch && setDispatchModalOrder(null)}
+          />
+          <div className="relative bg-white w-full max-w-lg p-6 sm:p-8 shadow-2xl border border-neutral-300 z-10">
+            <div className="flex items-center justify-between pb-4 border-b border-neutral-200">
+              <div>
+                <h3 className="text-base font-black uppercase text-brand-black">
+                  Send Return Item to Store
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Order #{dispatchModalOrder.orderNumber}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingDispatch}
+                onClick={() => setDispatchModalOrder(null)}
+              >
+                <X className="w-5 h-5 text-neutral-400 hover:text-black" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReturnDispatch} className="mt-4 space-y-4 text-xs">
+              {primaryStore.address && (
+                <div className="p-3 bg-neutral-50 border border-neutral-200 space-y-1 text-[11px]">
+                  <strong className="uppercase text-brand-black flex items-center gap-1">
+                    <Store className="w-3.5 h-3.5 text-brand-red" /> Store Return Destination
+                  </strong>
+                  <p className="text-neutral-700">
+                    {primaryStore.storeName}, {primaryStore.address}, {primaryStore.city},{' '}
+                    {primaryStore.state} — {primaryStore.pincode}
+                  </p>
+                  {primaryStore.contactPhone && (
+                    <p className="text-neutral-500">Store Phone: {primaryStore.contactPhone}</p>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="font-bold uppercase text-brand-black block mb-1.5">
+                  How are you returning the product? *
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDispatchMode('courier')}
+                    className={`p-3 border font-bold uppercase text-[10px] text-left ${
+                      dispatchMode === 'courier'
+                        ? 'border-brand-red bg-red-50/40 text-brand-black'
+                        : 'border-neutral-300 text-neutral-600'
+                    }`}
+                  >
+                    <Truck className="w-4 h-4 text-brand-red mb-1" />
+                    Send via Courier
+                    <span className="block font-normal normal-case text-neutral-500 mt-0.5">
+                      Enter Courier &amp; Tracking ID
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDispatchMode('self_dropoff')}
+                    className={`p-3 border font-bold uppercase text-[10px] text-left ${
+                      dispatchMode === 'self_dropoff'
+                        ? 'border-brand-red bg-red-50/40 text-brand-black'
+                        : 'border-neutral-300 text-neutral-600'
+                    }`}
+                  >
+                    <Store className="w-4 h-4 text-brand-red mb-1" />
+                    Return to Store Myself
+                    <span className="block font-normal normal-case text-neutral-500 mt-0.5">
+                      Hand over directly at shop
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {dispatchMode === 'courier' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold uppercase text-brand-black block mb-1">
+                      Courier Company Name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={dispatchCourierName}
+                      onChange={(e) => setDispatchCourierName(e.target.value)}
+                      placeholder="E.g. ST Courier, India Post, DTDC"
+                      className="w-full border border-neutral-300 p-2.5 bg-neutral-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold uppercase text-brand-black block mb-1">
+                      Courier Tracking ID / AWB *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={dispatchTrackingNumber}
+                      onChange={(e) => setDispatchTrackingNumber(e.target.value)}
+                      placeholder="E.g. ST123456789"
+                      className="w-full border border-neutral-300 p-2.5 bg-neutral-50 font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="font-bold uppercase text-brand-black block mb-1">
+                  {dispatchMode === 'courier'
+                    ? 'Dispatch Notes (Optional)'
+                    : 'Planned Store Drop-off Date / Time (Optional)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={dispatchNotes}
+                  onChange={(e) => setDispatchNotes(e.target.value)}
+                  placeholder={
+                    dispatchMode === 'courier'
+                      ? 'Booked today, expected to reach Tenkasi store in 2 days'
+                      : 'Dropping off at Tenkasi store tomorrow around 5 PM'
+                  }
+                  className="w-full border border-neutral-300 p-2.5 bg-neutral-50"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isSubmittingDispatch}
+                  onClick={() => setDispatchModalOrder(null)}
+                  className="flex-1 btn-outline py-2.5 text-xs text-center"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingDispatch}
+                  className="flex-1 btn-red py-2.5 text-xs text-center font-bold uppercase disabled:opacity-50"
+                >
+                  {isSubmittingDispatch
+                    ? 'Saving...'
+                    : dispatchMode === 'courier'
+                    ? 'Save Return Courier Details'
+                    : 'Confirm Self Store Drop-off'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Add Address Modal */}
       {isAddressModalOpen && (

@@ -5,6 +5,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useStore } from '@/context/StoreContext';
+import { getAutoPaymentBadge } from '@/lib/orderStatus';
 import confetti from 'canvas-confetti';
 import {
   ShieldCheck,
@@ -22,6 +23,7 @@ import {
   Loader2,
   ExternalLink,
   Store,
+  PhoneCall,
 } from 'lucide-react';
 import {
   DeliveryMethodCode,
@@ -33,6 +35,7 @@ import {
 } from '@/types';
 import { formatThresholdRuleLabel, isValidIndianPincode, normalizePincode } from '@/lib/geo';
 import { apiRequest } from '@/lib/apiClient';
+import { openCashfreeModalCheckout } from '@/lib/cashfreeClient';
 import { StoreMap } from '@/components/maps/StoreMap';
 
 interface PaymentProviderStatusMap {
@@ -45,8 +48,6 @@ export default function CheckoutPage() {
   const {
     cart,
     subtotal,
-    discount,
-    appliedCoupon,
     shippingSettings,
     primaryStore,
     siteSettings,
@@ -77,9 +78,10 @@ export default function CheckoutPage() {
   const [isCheckingLocation, setIsCheckingLocation] = useState(false);
   const [locationDeniedNote, setLocationDeniedNote] = useState('');
 
-  // Selected delivery & payment methods
+  // Selected delivery, call confirmation & payment methods
   const [deliveryMethodCode, setDeliveryMethodCode] = useState<DeliveryMethodCode | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
+  const [callConfirmationRequested, setCallConfirmationRequested] = useState(true);
   const [gatewayStatuses, setGatewayStatuses] = useState<PaymentProviderStatusMap | null>(null);
 
   // Server-authoritative quote
@@ -126,10 +128,10 @@ export default function CheckoutPage() {
       .then((data) => {
         if (data?.providers) {
           setGatewayStatuses(data.providers);
-          if (data.providers.razorpay?.active) {
-            setPaymentMethod('razorpay');
-          } else if (data.providers.cashfree?.active) {
+          if (data.providers.cashfree?.active) {
             setPaymentMethod('cashfree');
+          } else if (data.providers.razorpay?.active) {
+            setPaymentMethod('razorpay');
           } else {
             setPaymentMethod('cod');
           }
@@ -149,7 +151,7 @@ export default function CheckoutPage() {
       setIsCheckingPincode(true);
       try {
         const res = await fetch(
-          `/api/delivery/check-pincode?pincode=${encodeURIComponent(clean)}&subtotal=${subtotal}&discount=${discount}&couponCode=${encodeURIComponent(appliedCoupon?.code || '')}`,
+          `/api/delivery/check-pincode?pincode=${encodeURIComponent(clean)}&subtotal=${subtotal}&discount=0`,
           { cache: 'no-store' }
         );
         const data: PincodeCheckResult = await res.json();
@@ -172,7 +174,7 @@ export default function CheckoutPage() {
         setIsCheckingPincode(false);
       }
     },
-    [subtotal, discount, appliedCoupon?.code, city, state, pickupCheck?.eligible, showToast]
+    [subtotal, city, state, pickupCheck?.eligible, showToast]
   );
 
   useEffect(() => {
@@ -185,7 +187,7 @@ export default function CheckoutPage() {
         setDeliveryMethodCode('');
       }
     }
-  }, [pincode, subtotal, discount, appliedCoupon?.code]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pincode, subtotal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-fetch authoritative quote from server whenever delivery option or cart changes
   useEffect(() => {
@@ -214,7 +216,6 @@ export default function CheckoutPage() {
           color: c.color,
           quantity: c.quantity,
         })),
-        couponCode: appliedCoupon?.code || null,
         deliveryMethodCode,
         pincode: normalizePincode(pincode),
         customerLatitude: customerCoords?.latitude ?? null,
@@ -244,7 +245,7 @@ export default function CheckoutPage() {
     return () => {
       cancelled = true;
     };
-  }, [deliveryMethodCode, pincode, cart, appliedCoupon?.code, customerCoords]);
+  }, [deliveryMethodCode, pincode, cart, customerCoords]);
 
   const handleCheckLocalPickup = () => {
     setLocationDeniedNote('');
@@ -285,7 +286,7 @@ export default function CheckoutPage() {
         setCustomerCoords(null);
         setPickupCheck(null);
         setLocationDeniedNote(
-          'Location permission was not granted. Local Store Pickup cannot be verified without coordinates — please enter your 6-digit PIN code to choose a courier.'
+          'Location permission was not granted. In-Store Self Collection cannot be verified without coordinates — please enter your 6-digit PIN code to choose a courier.'
         );
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
@@ -389,7 +390,7 @@ export default function CheckoutPage() {
     }
 
     if (!deliveryMethodCode) {
-      showToast('Please select a verified delivery method or eligible Local Store Pickup.', 'error');
+      showToast('Please select a verified delivery method or eligible In-Store Self Collection.', 'error');
       return;
     }
 
@@ -425,7 +426,7 @@ export default function CheckoutPage() {
           street:
             street.trim() ||
             (deliveryMethodCode === 'local_pickup'
-              ? primaryStore.address || 'Local Store Pickup'
+              ? primaryStore.address || 'In-Store Self Collection'
               : ''),
           city: city.trim() || (deliveryMethodCode === 'local_pickup' ? primaryStore.city : ''),
           state: state.trim() || (deliveryMethodCode === 'local_pickup' ? primaryStore.state : ''),
@@ -441,7 +442,7 @@ export default function CheckoutPage() {
         customerLatitude: customerCoords?.latitude ?? null,
         customerLongitude: customerCoords?.longitude ?? null,
         paymentMethod,
-        couponCode: appliedCoupon?.code ?? null,
+        callConfirmationRequested,
         clientSubmittedShippingFee: serverQuote?.shippingFee,
         clientSubmittedTotal: serverQuote?.total,
       });
@@ -536,31 +537,83 @@ export default function CheckoutPage() {
         return;
       }
 
-      // Cashfree server-order path when active
+      // Cashfree PG SDK v3 Flow (Sandbox Test Mode or Production)
       if (paymentMethod === 'cashfree') {
         const gwRes = await apiRequest<{
           ok: boolean;
           active: boolean;
           gatewayOrderId?: string;
           paymentSessionId?: string;
+          checkoutPayload?: { environment?: string };
         }>('/api/payments/create-order', {
           method: 'POST',
           body: JSON.stringify({
             provider: 'cashfree',
             orderId: createdOrder.id,
-            returnUrl: `${window.location.origin}/account?order=${createdOrder.id}`,
+            returnUrl: `${window.location.origin}/account?order=${encodeURIComponent(createdOrder.id)}&cf_order_id={order_id}`,
           }),
         });
 
-        if (!gwRes.ok || !gwRes.data.active) {
+        if (!gwRes.ok || !gwRes.data.active || !gwRes.data.paymentSessionId || !gwRes.data.gatewayOrderId) {
           showToast(gwRes.data.error || 'Cashfree gateway unavailable.', 'error');
-        } else {
+          setPlacedOrder(createdOrder);
+          setIsProcessing(false);
+          return;
+        }
+
+        let cfResult: { error?: { message?: string } } = {};
+        try {
+          cfResult = await openCashfreeModalCheckout({
+            paymentSessionId: gwRes.data.paymentSessionId,
+            environment: gwRes.data.checkoutPayload?.environment,
+          });
+        } catch (sdkErr: any) {
+          showToast(sdkErr?.message || 'Could not load Cashfree checkout SDK.', 'error');
+          setPlacedOrder(createdOrder);
+          setIsProcessing(false);
+          return;
+        }
+
+        if (cfResult?.error) {
           showToast(
-            `Cashfree order ${gwRes.data.gatewayOrderId} prepared. Complete payment or view order in My Orders.`,
+            cfResult.error.message || 'Cashfree checkout window closed before completion. You can retry from My Orders.',
             'info'
           );
+          setPlacedOrder(createdOrder);
+          setIsProcessing(false);
+          return;
         }
-        setPlacedOrder(createdOrder);
+
+        const verifyRes = await apiRequest<{
+          verified?: boolean;
+          gatewayPaymentId?: string;
+          error?: string;
+        }>('/api/payments/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: 'cashfree',
+            orderId: createdOrder.id,
+            gatewayOrderId: gwRes.data.gatewayOrderId,
+          }),
+        });
+
+        if (verifyRes.ok && verifyRes.data.verified) {
+          setPlacedOrder({
+            ...createdOrder,
+            paymentStatus: 'paid',
+            paymentId: verifyRes.data.gatewayPaymentId || gwRes.data.gatewayOrderId,
+            orderStatus: 'Confirmed',
+          });
+          triggerConfetti();
+          showToast(`Cashfree payment verified for Order #${createdOrder.orderNumber}!`, 'success');
+        } else {
+          showToast(
+            verifyRes.data.error || 'Payment not confirmed yet. Order saved as Pending Payment — verify in My Orders.',
+            'info'
+          );
+          setPlacedOrder(createdOrder);
+        }
+
         setIsProcessing(false);
         return;
       }
@@ -616,7 +669,7 @@ export default function CheckoutPage() {
             <div>
               <span className="text-[10px] uppercase font-bold text-neutral-400 block">Payment Status</span>
               <span className="font-bold text-brand-black uppercase">
-                {placedOrder.paymentMethod} ({placedOrder.paymentStatus})
+                {getAutoPaymentBadge(placedOrder).badgeText}
               </span>
             </div>
             <div>
@@ -655,7 +708,7 @@ export default function CheckoutPage() {
             {placedOrder.deliveryMethodCode === 'local_pickup' ? (
               <>
                 <p>
-                  <strong>Pickup Store:</strong> {placedOrder.deliverySnapshot?.pickupStoreName || primaryStore.storeName}
+                  <strong>Collection Store:</strong> {placedOrder.deliverySnapshot?.pickupStoreName || primaryStore.storeName}
                 </p>
                 {primaryStore.openingHours && (
                   <p>
@@ -680,6 +733,15 @@ export default function CheckoutPage() {
                 </p>
               </>
             )}
+            <div className="pt-2 border-t border-neutral-200 mt-2 flex items-start gap-2">
+              <PhoneCall className="w-4 h-4 text-brand-red shrink-0 mt-0.5" />
+              <p>
+                <strong>Pre-Dispatch Call Confirmation:</strong>{' '}
+                {placedOrder.callConfirmationRequested !== false
+                  ? `Requested — our team will call ${placedOrder.customer.phone} before dispatch for delivery timing and any further garment questions.${primaryStore.contactPhone ? ` (Store Desk: ${primaryStore.contactPhone})` : ''}`
+                  : 'Opted out (automatic email updates will still be sent).'}
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-4">
@@ -706,11 +768,10 @@ export default function CheckoutPage() {
   }
 
   const displayedSubtotal = serverQuote?.subtotal ?? subtotal;
-  const displayedDiscount = serverQuote?.discount ?? discount;
   const displayedShipping = serverQuote ? serverQuote.shippingFee : 0;
   const displayedTotal = serverQuote
     ? serverQuote.total
-    : Math.max(0, subtotal - discount + displayedShipping);
+    : Math.max(0, subtotal + displayedShipping);
 
   const freeShippingBanner = shippingSettings.freeShippingEnabled
     ? formatThresholdRuleLabel(shippingSettings.freeShippingThreshold, shippingSettings.thresholdOperator)
@@ -825,7 +886,7 @@ export default function CheckoutPage() {
                 </div>
                 <div>
                   <label className="font-bold uppercase tracking-wider text-brand-black block mb-1">
-                    6-Digit Indian PIN Code {deliveryMethodCode === 'local_pickup' ? '(Optional for pickup)' : '*'}
+                    6-Digit Indian PIN Code {deliveryMethodCode === 'local_pickup' ? '(Optional for self-collection)' : '*'}
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -851,7 +912,7 @@ export default function CheckoutPage() {
 
               <div className="text-xs">
                 <label className="font-bold uppercase tracking-wider text-brand-black block mb-1">
-                  Full Street Address {deliveryMethodCode === 'local_pickup' ? '(Optional for pickup)' : '*'}
+                  Full Street Address {deliveryMethodCode === 'local_pickup' ? '(Optional for self-collection)' : '*'}
                 </label>
                 <input
                   type="text"
@@ -929,12 +990,12 @@ export default function CheckoutPage() {
                       <Store className="w-4 h-4 text-brand-red shrink-0 mt-0.5" />
                       <div className="text-xs">
                         <span className="font-bold uppercase text-brand-black block">
-                          Free Local Store Pickup (Within {primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM)
+                          In-Store Self Collection (Within {primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM)
                         </span>
                         <span className="text-neutral-600 text-[11px]">
                           {primaryStore.isActive && primaryStore.latitude != null
-                            ? `${primaryStore.storeName}${primaryStore.address ? ` — ${primaryStore.address}` : ''}`
-                            : 'Check whether your location is within our configured pickup radius.'}
+                            ? `Visit ${primaryStore.storeName}${primaryStore.address ? ` (${primaryStore.address})` : ''} to collect your order in person.`
+                            : 'Check whether your location is within our configured store collection radius.'}
                         </span>
                       </div>
                     </div>
@@ -985,7 +1046,7 @@ export default function CheckoutPage() {
                         />
                         <div className="text-xs space-y-1">
                           <span className="font-bold text-brand-black uppercase block">
-                            Local Store Pickup ({pickupCheck.distanceKm} KM away)
+                            In-Store Self Collection ({pickupCheck.distanceKm} KM away)
                           </span>
                           <span className="text-[11px] text-green-700 font-semibold block">
                             {pickupCheck.reason}
@@ -1013,7 +1074,7 @@ export default function CheckoutPage() {
                           )}
                         </div>
                       </div>
-                      <span className="text-xs font-black text-green-700 uppercase shrink-0">FREE</span>
+                      <span className="text-xs font-black text-green-700 uppercase shrink-0">₹0 SHIPPING</span>
                     </label>
                   )}
 
@@ -1039,7 +1100,7 @@ export default function CheckoutPage() {
                         heightClassName="h-48"
                       />
                       <p className="text-[10px] text-neutral-500">
-                        Red pin: Store pickup point ({primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM circle) · Green dot: Your location
+                        Red pin: Store collection point ({primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM circle) · Green dot: Your location
                       </p>
                     </div>
                   )}
@@ -1182,47 +1243,47 @@ export default function CheckoutPage() {
                 </h2>
               </div>
 
-              {gatewayStatuses && !gatewayStatuses.razorpay.active && !gatewayStatuses.cashfree.active && (
-                <div className="p-3 bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                  <strong>Online Payment Gateways Inactive:</strong> Razorpay and Cashfree credentials are not configured on the server yet. Online payment buttons remain inactive; you can test full checkout, shipping, and tracking using Cash on Delivery.
+              {gatewayStatuses && !gatewayStatuses.cashfree?.active && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                  <strong className="block">Cashfree Test (Sandbox) Credentials Pending</strong>
+                  <span>
+                    Cashfree online checkout is ready in sandbox mode once CASHFREE_APP_ID and CASHFREE_SECRET_KEY are added to environment secrets. Meanwhile, you can place full test orders via Cash on Delivery or WhatsApp.
+                  </span>
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <label
-                  className={`p-4 border-2 transition-all flex items-start gap-3 ${
-                    !gatewayStatuses?.razorpay?.active
-                      ? 'border-neutral-200 bg-neutral-100/70 opacity-65 cursor-not-allowed'
-                      : paymentMethod === 'razorpay'
-                      ? 'border-brand-red bg-red-50/20 cursor-pointer'
-                      : 'border-neutral-200 hover:border-brand-black cursor-pointer'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="payment"
-                    value="razorpay"
-                    disabled={!gatewayStatuses?.razorpay?.active}
-                    checked={paymentMethod === 'razorpay'}
-                    onChange={() => setPaymentMethod('razorpay')}
-                    className="accent-brand-red mt-1"
-                  />
-                  <div>
-                    <span className="font-bold text-brand-black uppercase flex items-center gap-1.5">
-                      <CreditCard className="w-3.5 h-3.5 text-brand-red" /> Razorpay
-                    </span>
-                    <span className="text-[11px] text-neutral-500 block mt-0.5">
-                      {gatewayStatuses?.razorpay?.active
-                        ? 'Cards, UPI & Netbanking (Server-verified)'
-                        : 'Inactive — credentials not configured'}
-                    </span>
-                  </div>
-                </label>
+                {gatewayStatuses?.razorpay?.active && (
+                  <label
+                    className={`p-4 border-2 transition-all flex items-start gap-3 ${
+                      paymentMethod === 'razorpay'
+                        ? 'border-brand-red bg-red-50/20 cursor-pointer'
+                        : 'border-neutral-200 hover:border-brand-black cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="payment"
+                      value="razorpay"
+                      checked={paymentMethod === 'razorpay'}
+                      onChange={() => setPaymentMethod('razorpay')}
+                      className="accent-brand-red mt-1"
+                    />
+                    <div>
+                      <span className="font-bold text-brand-black uppercase flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-brand-red" /> Razorpay
+                      </span>
+                      <span className="text-[11px] text-neutral-500 block mt-0.5">
+                        Cards, UPI & Netbanking (Server-verified)
+                      </span>
+                    </div>
+                  </label>
+                )}
 
                 <label
                   className={`p-4 border-2 transition-all flex items-start gap-3 ${
                     !gatewayStatuses?.cashfree?.active
-                      ? 'border-neutral-200 bg-neutral-100/70 opacity-65 cursor-not-allowed'
+                      ? 'border-neutral-200 bg-neutral-100/70 opacity-75 cursor-not-allowed'
                       : paymentMethod === 'cashfree'
                       ? 'border-brand-red bg-red-50/20 cursor-pointer'
                       : 'border-neutral-200 hover:border-brand-black cursor-pointer'
@@ -1238,13 +1299,21 @@ export default function CheckoutPage() {
                     className="accent-brand-red mt-1"
                   />
                   <div>
-                    <span className="font-bold text-brand-black uppercase flex items-center gap-1.5">
-                      <CreditCard className="w-3.5 h-3.5 text-brand-red" /> Cashfree Payments
+                    <span className="font-bold text-brand-black uppercase flex items-center gap-1.5 flex-wrap">
+                      <CreditCard className="w-3.5 h-3.5 text-brand-red" /> Cashfree PG
+                      {gatewayStatuses?.cashfree?.active &&
+                        gatewayStatuses.cashfree.publicConfig?.environment !== 'production' && (
+                          <span className="text-[9px] px-1.5 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 font-bold">
+                            TEST SANDBOX
+                          </span>
+                        )}
                     </span>
                     <span className="text-[11px] text-neutral-500 block mt-0.5">
                       {gatewayStatuses?.cashfree?.active
-                        ? 'Server-verified online payments'
-                        : 'Inactive — credentials not configured'}
+                        ? gatewayStatuses.cashfree.publicConfig?.environment !== 'production'
+                          ? 'Sandbox UPI / Test Card / NetBanking verification'
+                          : 'UPI, Cards & NetBanking (Server-verified)'
+                        : 'Awaiting Cashfree Test API keys in server env'}
                     </span>
                   </div>
                 </label>
@@ -1264,10 +1333,10 @@ export default function CheckoutPage() {
                   />
                   <div>
                     <span className="font-bold text-brand-black uppercase flex items-center gap-1.5">
-                      <Banknote className="w-3.5 h-3.5 text-brand-red" /> Cash on Delivery / Pickup
+                      <Banknote className="w-3.5 h-3.5 text-brand-red" /> Cash on Delivery / At Store
                     </span>
                     <span className="text-[11px] text-neutral-500 block mt-0.5">
-                      Pay upon delivery or at store pickup (status: pending)
+                      Pay upon courier delivery or at the store counter during self collection (status: pending)
                     </span>
                   </div>
                 </label>
@@ -1292,6 +1361,32 @@ export default function CheckoutPage() {
                     <span className="text-[11px] text-neutral-500 block mt-0.5">
                       Book order pending payment confirmation with store team
                     </span>
+                  </div>
+                </label>
+              </div>
+
+              {/* Pre-dispatch Call Confirmation Suggestion */}
+              <div className="p-4 border border-neutral-200 bg-neutral-50">
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={callConfirmationRequested}
+                    onChange={(e) => setCallConfirmationRequested(e.target.checked)}
+                    className="accent-brand-red mt-1"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold uppercase tracking-wide text-brand-black flex items-center gap-1.5">
+                      <PhoneCall className="w-3.5 h-3.5 text-brand-red" /> Request Pre-Dispatch Call Confirmation (Suggested)
+                    </span>
+                    <p className="text-[11px] text-neutral-600 mt-1 leading-relaxed">
+                      Recommended before dispatch: our store team will call{' '}
+                      <strong className="text-brand-black">{phone || 'your mobile number'}</strong> to confirm courier delivery timing, sizing & any further garment information.
+                      {primaryStore.contactPhone ? (
+                        <span className="block text-neutral-500 mt-0.5">
+                          Store Support Phone: <strong className="font-mono">{primaryStore.contactPhone}</strong>
+                        </span>
+                      ) : null}
+                    </p>
                   </div>
                 </label>
               </div>
@@ -1331,12 +1426,6 @@ export default function CheckoutPage() {
                   <span>Products Subtotal</span>
                   <span className="font-semibold text-brand-black">{formatPrice(displayedSubtotal)}</span>
                 </div>
-                {displayedDiscount > 0 && (
-                  <div className="flex justify-between text-brand-red font-semibold">
-                    <span>Discount ({serverQuote?.couponCode || appliedCoupon?.code})</span>
-                    <span>-{formatPrice(displayedDiscount)}</span>
-                  </div>
-                )}
                 <div className="flex justify-between items-center">
                   <span>
                     Shipping Charge

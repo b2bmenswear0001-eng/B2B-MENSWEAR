@@ -8,6 +8,7 @@ import {
 import { extractBearerToken } from '@/lib/server/auth';
 import { orderFromRow } from '@/lib/supabaseMappers';
 import { sendOrderLifecycleEmails } from '@/lib/server/emailService';
+import { autoSyncPendingCashfreeRefunds } from '@/lib/server/payments/refundSyncService';
 import { OrderStatus } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -31,7 +32,8 @@ export async function GET(req: NextRequest) {
   }
 
   const token = extractBearerToken(req) || undefined;
-  const client = createServiceRoleClient() || createAnonOrUserClient(token);
+  const serviceClient = createServiceRoleClient();
+  const client = serviceClient || createAnonOrUserClient(token);
   if (!client) {
     return NextResponse.json({ error: 'Database client not configured.' }, { status: 503 });
   }
@@ -54,9 +56,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
+  const syncedRows = await autoSyncPendingCashfreeRefunds(serviceClient, data || []);
+
   return NextResponse.json({
-    orders: (data || []).map(orderFromRow),
-    serviceRoleConfigured: Boolean(createServiceRoleClient()),
+    orders: syncedRows.map(orderFromRow),
+    serviceRoleConfigured: Boolean(serviceClient),
   });
 }
 
@@ -87,6 +91,48 @@ export async function PATCH(req: NextRequest) {
     }
     if (!ALLOWED_ORDER_STATUSES.includes(orderStatus)) {
       return NextResponse.json({ error: 'Invalid order status value.' }, { status: 400 });
+    }
+
+    // Never allow admin requests to mutate payment_status / payment_method / payment_provider directly
+    const forbiddenPaymentFields = [
+      'paymentStatus',
+      'payment_status',
+      'paymentMethod',
+      'payment_method',
+      'paymentProvider',
+      'payment_provider',
+      'gatewayOrderId',
+      'gateway_order_id',
+      'paymentId',
+      'payment_id',
+    ];
+    if (forbiddenPaymentFields.some((key) => Object.prototype.hasOwnProperty.call(body, key))) {
+      return NextResponse.json(
+        { error: 'Payment settings on customer orders cannot be changed manually.' },
+        { status: 403 }
+      );
+    }
+
+    const { data: existingOrder, error: fetchErr } = await serviceClient
+      .from('orders')
+      .select('id, payment_status, order_status')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (fetchErr || !existingOrder) {
+      return NextResponse.json({ error: 'Order not found.' }, { status: 404 });
+    }
+
+    const isSettledPayment =
+      existingOrder.payment_status === 'paid' || existingOrder.payment_status === 'refunded';
+    if (isSettledPayment && orderStatus === 'Pending Payment') {
+      return NextResponse.json(
+        {
+          error:
+            'Payment has already been completed for this order. Status cannot be changed back to Pending Payment.',
+        },
+        { status: 400 }
+      );
     }
 
     // Explicitly only updates order_status — never alters payment_status here

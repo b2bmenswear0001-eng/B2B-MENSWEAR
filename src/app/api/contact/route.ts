@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sendContactInquiryEmail } from '@/lib/server/emailService';
 import { createServiceRoleClient } from '@/lib/server/supabaseAdmin';
+import { enforceRateLimit } from '@/lib/server/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
+  const rateLimited = enforceRateLimit(req, 'contact_form', 5, 10 * 60 * 1000);
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await req.json();
     const name = String(body.name || '').trim();

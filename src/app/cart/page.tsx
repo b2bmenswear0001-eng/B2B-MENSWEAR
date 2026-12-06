@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useStore } from '@/context/StoreContext';
@@ -12,7 +12,6 @@ import {
   ShoppingBag, 
   ArrowRight, 
   ShieldCheck, 
-  Tag, 
   CheckCircle2, 
   RotateCcw, 
   Truck 
@@ -25,33 +24,17 @@ export default function CartPage() {
     removeFromCart, 
     clearCart, 
     subtotal, 
-    discount, 
     shippingFee, 
     total, 
     shippingSettings,
     siteSettings,
-    appliedCoupon, 
-    applyCoupon, 
-    removeCoupon, 
     user,
     showToast,
     formatPrice 
   } = useStore();
 
-  const [couponInput, setCouponInput] = useState('');
-  const [couponFeedback, setCouponFeedback] = useState<{ success: boolean; message: string } | null>(null);
-
-  const handleApplyCoupon = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!couponInput.trim()) return;
-    const res = applyCoupon(couponInput);
-    setCouponFeedback(res);
-  };
-
   const threshold = shippingSettings.freeShippingThreshold || 1000;
-  const qualifyingSubtotal = shippingSettings.applyAfterDiscount
-    ? Math.max(0, subtotal - discount)
-    : subtotal;
+  const qualifyingSubtotal = subtotal;
   const unlockedFreeShipping =
     shippingSettings.freeShippingEnabled &&
     matchesFreeShippingThreshold(
@@ -212,73 +195,19 @@ export default function CartPage() {
             </div>
           </div>
 
-          {/* Order Summary & Coupon Card (4 cols) */}
+          {/* Order Summary Card (4 cols) */}
           <div className="lg:col-span-4">
             <div className="bg-neutral-50 p-6 border border-neutral-300 space-y-6">
               <h3 className="text-sm font-bold uppercase tracking-wider text-brand-black border-b border-neutral-200 pb-3">
                 Order Summary
               </h3>
 
-              {/* Promo Coupon Form */}
-              <div>
-                <label className="text-xs font-bold uppercase tracking-wider text-brand-black block mb-2">
-                  Apply Discount Coupon
-                </label>
-                {appliedCoupon ? (
-                  <div className="p-3 bg-white border border-green-300 flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5 text-green-700 font-bold text-xs uppercase">
-                        <Tag className="w-3.5 h-3.5" /> {appliedCoupon.code}
-                      </div>
-                      <span className="text-[11px] text-neutral-500">{appliedCoupon.description}</span>
-                    </div>
-                    <button
-                      onClick={removeCoupon}
-                      className="text-xs font-bold text-brand-red hover:underline uppercase"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <form onSubmit={handleApplyCoupon} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={couponInput}
-                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                      placeholder="E.g. B2BFIRST15"
-                      className="flex-1 border border-neutral-300 px-3 py-2 text-xs uppercase font-mono bg-white focus:outline-none focus:border-brand-black"
-                    />
-                    <button
-                      type="submit"
-                      className="btn-black py-2 px-4 text-xs font-bold"
-                    >
-                      Apply
-                    </button>
-                  </form>
-                )}
-                {couponFeedback && !appliedCoupon && (
-                  <p className="text-xs text-red-600 mt-1 font-medium">{couponFeedback.message}</p>
-                )}
-
-                {/* Helpful coupon tips */}
-                <div className="mt-2 text-[10px] text-neutral-500 space-y-0.5">
-                  <p>Available codes: <strong className="text-brand-black">B2BFIRST15</strong> (15% off) | <strong className="text-brand-black">MENFASHION20</strong> (20% off over ₹2999)</p>
-                </div>
-              </div>
-
               {/* Price Breakdown */}
-              <div className="space-y-2.5 text-xs text-neutral-600 border-t border-neutral-200 pt-4">
+              <div className="space-y-2.5 text-xs text-neutral-600 pt-1">
                 <div className="flex justify-between">
                   <span>Bag Subtotal</span>
                   <span className="font-semibold text-brand-black">{formatPrice(subtotal)}</span>
                 </div>
-
-                {discount > 0 && (
-                  <div className="flex justify-between text-brand-red font-semibold">
-                    <span>Discount ({appliedCoupon?.code})</span>
-                    <span>-{formatPrice(discount)}</span>
-                  </div>
-                )}
 
                 <div className="flex justify-between">
                   <span>Estimated Shipping</span>
@@ -315,7 +244,7 @@ export default function CartPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Truck className="w-4 h-4 text-brand-red shrink-0" />
-                  <span>Courier options (ST Courier, Professional Courier, India Post) or Free Local Pickup within 5 KM</span>
+                  <span>Courier options (ST Courier, Professional Courier, India Post) or In-Store Self Collection within {shippingSettings.pickupRadiusKm} KM</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <RotateCcw className="w-4 h-4 text-brand-red shrink-0" />

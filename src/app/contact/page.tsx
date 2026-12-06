@@ -86,12 +86,12 @@ export default function ContactPage() {
       a: `We support ${enabledCouriersText}. Verified availability is checked per 6-digit Indian PIN code at checkout, and our team books shipments manually after order confirmation.`
     },
     {
-      q: 'How does free shipping and local store pickup work?',
+      q: 'How does free courier shipping and in-store self collection work?',
       a: `${
         shippingSettings.freeShippingEnabled
           ? formatThresholdRuleLabel(shippingSettings.freeShippingThreshold, shippingSettings.thresholdOperator) + '. '
           : ''
-      }Customers within ${primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM using browser location access are also eligible for Free Local Store Pickup.`
+      }Customers within ${primaryStore.pickupRadiusKm || shippingSettings.pickupRadiusKm} KM using browser location access can also choose In-Store Self Collection to pick up their order directly at our Tenkasi store.`
     },
     {
       q: 'What is your return and exchange policy?',
@@ -105,7 +105,7 @@ export default function ContactPage() {
     },
     {
       q: 'Is Cash on Delivery (COD) supported?',
-      a: 'Cash on Delivery and Pay at Store Pickup options can be selected at checkout alongside configured online payment gateways.'
+      a: 'Cash on Delivery and Pay at Store during self collection can be selected at checkout alongside configured online payment gateways.'
     }
   ];
 

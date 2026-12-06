@@ -68,6 +68,9 @@ export interface WebhookParseResult {
   gatewayPaymentId?: string;
   internalOrderId?: string;
   paymentStatus?: 'paid' | 'failed' | 'refunded' | 'pending';
+  refundId?: string;
+  refundStatus?: string;
+  statusDescription?: string;
   amountInr?: number;
   payloadSummary?: Record<string, unknown>;
   error?: string;
@@ -79,6 +82,7 @@ export interface RefundPaymentInput {
   amountInr: number;
   refundId: string;
   reason?: string;
+  refundSpeed?: 'STANDARD' | 'INSTANT';
 }
 
 export interface RefundPaymentResult {
@@ -86,7 +90,11 @@ export interface RefundPaymentResult {
   active: boolean;
   provider: GatewayProviderName;
   refundId?: string;
+  gatewayRefundId?: string;
   status?: string;
+  statusDescription?: string;
+  arn?: string | null;
+  amountInr?: number;
   error?: string;
 }
 

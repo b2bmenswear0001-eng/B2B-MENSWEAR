@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sendNewsletterNotificationEmails } from '@/lib/server/emailService';
 import { createServiceRoleClient } from '@/lib/server/supabaseAdmin';
+import { enforceRateLimit } from '@/lib/server/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
+  const rateLimited = enforceRateLimit(req, 'newsletter_sub', 5, 10 * 60 * 1000);
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await req.json();
     const email = String(body.email || '').trim().toLowerCase();
@@ -20,7 +24,7 @@ export async function POST(req: NextRequest) {
         {
           id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           email,
-          coupon_code: 'B2BFIRST15',
+          coupon_code: '',
           source: 'footer',
           is_active: true,
         },

@@ -3,14 +3,57 @@ import { getAuthenticatedUser } from '@/lib/server/auth';
 import { paymentService } from '@/lib/server/payments/paymentService';
 import { GatewayProviderName } from '@/lib/server/payments/types';
 import { createServiceRoleClient } from '@/lib/server/supabaseAdmin';
+import { enforceRateLimit } from '@/lib/server/rateLimit';
+import { getSiteUrl } from '@/lib/seo';
 
 export const dynamic = 'force-dynamic';
+
+function resolveSafeReturnUrl(
+  rawReturnUrl: unknown,
+  reqOrigin: string,
+  requireHttps: boolean
+): string | undefined {
+  const siteUrl = getSiteUrl();
+  if (typeof rawReturnUrl !== 'string' || !rawReturnUrl.trim()) return undefined;
+  const trimmed = rawReturnUrl.trim();
+  const baseOrigin = requireHttps || !reqOrigin.startsWith('http://localhost') ? siteUrl : reqOrigin;
+
+  try {
+    const parsed = trimmed.startsWith('/')
+      ? new URL(trimmed, baseOrigin)
+      : new URL(trimmed);
+
+    const allowedOrigins = new Set<string>([
+      new URL(siteUrl).origin,
+      ...(reqOrigin ? [new URL(reqOrigin).origin] : []),
+    ]);
+
+    if (!allowedOrigins.has(parsed.origin)) {
+      return undefined;
+    }
+
+    if (requireHttps && parsed.protocol !== 'https:') {
+      const prodBase = new URL(siteUrl);
+      if (prodBase.protocol === 'https:') {
+        parsed.protocol = prodBase.protocol;
+        parsed.host = prodBase.host;
+      }
+    }
+
+    return parsed.toString().replace(/%7Border_id%7D/gi, '{order_id}');
+  } catch {
+    return undefined;
+  }
+}
 
 export async function POST(req: NextRequest) {
   const auth = await getAuthenticatedUser(req);
   if (!auth.user) {
     return NextResponse.json({ error: auth.error || 'Authentication required.' }, { status: 401 });
   }
+
+  const rateLimited = enforceRateLimit(req, 'pay_create', 20, 10 * 60 * 1000, auth.user.id);
+  if (rateLimited) return rateLimited;
 
   const serviceClient = createServiceRoleClient();
   if (!serviceClient) {
@@ -34,7 +77,7 @@ export async function POST(req: NextRequest) {
 
     const { data: order, error: orderErr } = await serviceClient
       .from('orders')
-      .select('id, order_number, user_id, customer, total, payment_status')
+      .select('id, order_number, user_id, customer, total, payment_status, order_status')
       .eq('id', orderId)
       .maybeSingle();
 
@@ -46,11 +89,34 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Access denied for this order.' }, { status: 403 });
     }
 
-    if (order.payment_status === 'paid') {
-      return NextResponse.json({ error: 'This order is already paid.' }, { status: 400 });
+    if (order.payment_status === 'paid' || order.payment_status === 'refunded') {
+      return NextResponse.json(
+        { error: `This order payment is already ${order.payment_status}.` },
+        { status: 400 }
+      );
     }
 
-    // Use server-stored total ONLY — never accept browser amounts
+    if (order.order_status === 'Cancelled') {
+      return NextResponse.json(
+        { error: 'Cannot initiate payment on a cancelled order.' },
+        { status: 400 }
+      );
+    }
+
+    const providerStatus = paymentService.getAllStatuses()[provider];
+    const isProductionMode = providerStatus.publicConfig?.environment === 'production';
+    const trustedSiteUrl = getSiteUrl();
+    const safeReturnUrl = resolveSafeReturnUrl(
+      body.returnUrl,
+      req.nextUrl.origin,
+      isProductionMode
+    );
+    const serverNotifyUrl =
+      provider === 'cashfree' && trustedSiteUrl.startsWith('https://')
+        ? `${trustedSiteUrl}/api/webhooks/cashfree`
+        : undefined;
+
+    // Use server-stored total ONLY — never accept browser amounts or spoofed notifyUrl
     const amountInr = Number(order.total) || 0;
     const gatewayResult = await paymentService.createOrder(provider, {
       orderId: order.id,
@@ -63,8 +129,8 @@ export async function POST(req: NextRequest) {
         email: order.customer?.email || auth.user.email || '',
         phone: order.customer?.phone || '',
       },
-      returnUrl: body.returnUrl ? String(body.returnUrl) : undefined,
-      notifyUrl: body.notifyUrl ? String(body.notifyUrl) : undefined,
+      returnUrl: safeReturnUrl,
+      notifyUrl: serverNotifyUrl,
     });
 
     if (!gatewayResult.active) {

@@ -35,12 +35,21 @@ async function processWebhook(req: NextRequest, provider: 'razorpay' | 'cashfree
       orderRow = data;
     }
     if (!orderRow && parsed.gatewayOrderId) {
-      const { data } = await serviceClient
+      const gwId = String(parsed.gatewayOrderId).trim();
+      const byGw = await serviceClient
         .from('orders')
         .select('id, order_status, total')
-        .or(`gateway_order_id.eq.${parsed.gatewayOrderId},order_number.eq.${parsed.gatewayOrderId}`)
+        .eq('gateway_order_id', gwId)
         .maybeSingle();
-      orderRow = data;
+      orderRow = byGw.data;
+      if (!orderRow) {
+        const byNum = await serviceClient
+          .from('orders')
+          .select('id, order_status, total')
+          .eq('order_number', gwId)
+          .maybeSingle();
+        orderRow = byNum.data;
+      }
     }
 
     if (!orderRow) {
@@ -74,13 +83,14 @@ async function processWebhook(req: NextRequest, provider: 'razorpay' | 'cashfree
           payment_provider: provider,
           order_status: orderRow.order_status === 'Pending Payment' ? 'Confirmed' : orderRow.order_status,
         })
-        .eq('id', orderRow.id);
+        .eq('id', orderRow.id)
+        .in('payment_status', ['pending', 'failed']);
     } else if (parsed.paymentStatus === 'failed') {
       await serviceClient
         .from('orders')
         .update({ payment_status: 'failed' })
         .eq('id', orderRow.id)
-        .neq('payment_status', 'paid');
+        .eq('payment_status', 'pending');
     } else if (parsed.paymentStatus === 'refunded') {
       await serviceClient
         .from('orders')

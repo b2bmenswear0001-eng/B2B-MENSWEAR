@@ -327,6 +327,25 @@ export interface Order {
   shippingPincode?: string;
   pickupStoreId?: string | null;
   pickupDistanceKm?: number | null;
+  callConfirmationRequested?: boolean;
+  returnReason?: string;
+  returnRequestedAt?: string | null;
+  returnStatus?: '' | 'Requested' | 'Approved' | 'Rejected' | 'In Transit' | 'Dropoff Scheduled' | 'Received';
+  returnPhotos?: string[];
+  returnDeliveryMode?: '' | 'self_dropoff' | 'courier';
+  returnCourierName?: string;
+  returnTrackingNumber?: string;
+  returnCourierNotes?: string;
+  returnAdminNote?: string;
+  returnApprovedAt?: string | null;
+  returnReceivedAt?: string | null;
+  refundId?: string;
+  refundStatus?: string;
+  refundMethod?: '' | 'cashfree' | 'razorpay' | 'manual_gpay' | 'manual_cash' | 'manual_bank';
+  refundReference?: string;
+  refundAmount?: number | null;
+  refundReason?: string;
+  refundedAt?: string | null;
   shipment?: Shipment | null;
 }
 

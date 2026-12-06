@@ -4,7 +4,7 @@ export const SITE_NAME = 'B2B MENSWEAR';
 export const DEFAULT_SITE_URL = 'https://b2bmenswear.site';
 export const DEFAULT_TITLE = "B2B MENSWEAR | Modern Luxury Men's Fashion & Clothing";
 export const DEFAULT_DESCRIPTION =
-  "Shop B2B MENSWEAR for tailored men's shirts, T-shirts, formal wear, trousers, selvedge denim, and outerwear. Visit our store at 95/1, S Car St, Tenkasi or order online with all-India courier delivery and free local pickup.";
+  "Shop B2B MENSWEAR for tailored men's shirts, T-shirts, formal wear, trousers, selvedge denim, and outerwear. Visit our store at 95/1, S Car St, Tenkasi or order online with all-India courier delivery and in-store self collection.";
 
 export function getSiteUrl(): string {
   const raw = (process.env.NEXT_PUBLIC_SITE_URL || DEFAULT_SITE_URL).trim();

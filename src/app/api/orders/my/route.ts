@@ -6,6 +6,11 @@ import {
   isSchemaMissingError,
 } from '@/lib/server/supabaseAdmin';
 import { orderFromRow } from '@/lib/supabaseMappers';
+import {
+  autoSyncPendingCashfreeRefunds,
+  needsAutoRefundSync,
+  syncCashfreeRefundRow,
+} from '@/lib/server/payments/refundSyncService';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,7 +70,13 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Access denied.' }, { status: 403 });
     }
 
-    return NextResponse.json({ order: orderFromRow(orderRow) });
+    let finalRow = orderRow;
+    if (serviceClient && needsAutoRefundSync(orderRow)) {
+      const synced = await syncCashfreeRefundRow(serviceClient, orderRow).catch(() => null);
+      if (synced?.ok && synced.row) finalRow = synced.row;
+    }
+
+    return NextResponse.json({ order: orderFromRow(finalRow) });
   }
 
   // List strictly authenticated customer's own orders
@@ -93,7 +104,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
+  const syncedRows = await autoSyncPendingCashfreeRefunds(serviceClient, data || []);
+
   return NextResponse.json({
-    orders: (data || []).map(orderFromRow),
+    orders: syncedRows.map(orderFromRow),
   });
 }

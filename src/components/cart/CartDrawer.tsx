@@ -15,7 +15,6 @@ export const CartDrawer = () => {
     updateCartQuantity, 
     removeFromCart, 
     subtotal, 
-    discount,
     shippingFee, 
     total, 
     shippingSettings,
@@ -27,9 +26,7 @@ export const CartDrawer = () => {
   if (!isCartOpen) return null;
 
   const threshold = shippingSettings.freeShippingThreshold || 1000;
-  const qualifyingSubtotal = shippingSettings.applyAfterDiscount
-    ? Math.max(0, subtotal - discount)
-    : subtotal;
+  const qualifyingSubtotal = subtotal;
   const unlockedFreeShipping =
     shippingSettings.freeShippingEnabled &&
     matchesFreeShippingThreshold(

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceRateLimit } from '@/lib/server/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,6 +10,9 @@ const NOMINATIM_HEADERS = {
 };
 
 export async function GET(req: NextRequest) {
+  const rateLimited = enforceRateLimit(req, 'geocode_lookup', 40, 60 * 1000);
+  if (rateLimited) return rateLimited;
+
   const { searchParams } = new URL(req.url);
   const query = (searchParams.get('q') || '').trim();
   const lat = (searchParams.get('lat') || '').trim();

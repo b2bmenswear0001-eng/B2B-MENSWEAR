@@ -135,7 +135,7 @@ export const AdminShipmentModal: React.FC<Props> = ({ order, onClose, onOrderUpd
               <option value="st_courier">ST Courier</option>
               <option value="professional_courier">Professional Courier</option>
               <option value="india_post">India Post</option>
-              <option value="local_pickup">Local Store Pickup</option>
+              <option value="local_pickup">In-Store Self Collection</option>
             </select>
           </div>
           <div>

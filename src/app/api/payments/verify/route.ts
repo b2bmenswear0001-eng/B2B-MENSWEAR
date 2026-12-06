@@ -5,6 +5,7 @@ import { GatewayProviderName } from '@/lib/server/payments/types';
 import { sendOrderLifecycleEmails } from '@/lib/server/emailService';
 import { orderFromRow } from '@/lib/supabaseMappers';
 import { createServiceRoleClient } from '@/lib/server/supabaseAdmin';
+import { enforceRateLimit } from '@/lib/server/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +14,9 @@ export async function POST(req: NextRequest) {
   if (!auth.user) {
     return NextResponse.json({ error: auth.error || 'Authentication required.' }, { status: 401 });
   }
+
+  const rateLimited = enforceRateLimit(req, 'pay_verify', 25, 10 * 60 * 1000, auth.user.id);
+  if (rateLimited) return rateLimited;
 
   const serviceClient = createServiceRoleClient();
   if (!serviceClient) {
@@ -36,7 +40,7 @@ export async function POST(req: NextRequest) {
 
     const { data: order, error: orderErr } = await serviceClient
       .from('orders')
-      .select('id, user_id, total, gateway_order_id, payment_status, order_status')
+      .select('id, order_number, user_id, total, gateway_order_id, payment_status, order_status')
       .eq('id', orderId)
       .maybeSingle();
 
@@ -57,9 +61,39 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (order.payment_status === 'refunded') {
+      return NextResponse.json(
+        { error: 'Cannot verify payment on an already refunded order.' },
+        { status: 409 }
+      );
+    }
+
+    if (order.order_status === 'Cancelled') {
+      return NextResponse.json(
+        { error: 'Cannot verify payment on a cancelled order.' },
+        { status: 409 }
+      );
+    }
+
+    // Bind strictly to server-assigned gateway_order_id to block cross-order payment swap attacks
+    const expectedGatewayOrderId = String(order.gateway_order_id || '').trim();
+    const submittedGatewayOrderId = body.gatewayOrderId ? String(body.gatewayOrderId).trim() : '';
+
+    if (expectedGatewayOrderId && submittedGatewayOrderId && submittedGatewayOrderId !== expectedGatewayOrderId) {
+      return NextResponse.json(
+        { error: 'Gateway order reference mismatch for this order.' },
+        { status: 400 }
+      );
+    }
+
+    const authoritativeGatewayOrderId =
+      expectedGatewayOrderId ||
+      submittedGatewayOrderId ||
+      order.order_number;
+
     const result = await paymentService.verifyPayment(provider, {
       orderId: order.id,
-      gatewayOrderId: String(body.gatewayOrderId || order.gateway_order_id || ''),
+      gatewayOrderId: authoritativeGatewayOrderId,
       gatewayPaymentId: body.gatewayPaymentId ? String(body.gatewayPaymentId) : undefined,
       signature: body.signature ? String(body.signature) : undefined,
       expectedAmountInr: Number(order.total) || 0,
@@ -91,6 +125,7 @@ export async function POST(req: NextRequest) {
         order_status: nextOrderStatus,
       })
       .eq('id', order.id)
+      .in('payment_status', ['pending', 'failed'])
       .select('*, shipments(*, shipment_events(*))')
       .maybeSingle();
 
