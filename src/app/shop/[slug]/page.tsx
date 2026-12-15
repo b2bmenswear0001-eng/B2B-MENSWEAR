@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import ProductDetailClient from './ProductDetailClient';
 import { getProductStaticParams } from '@/lib/staticParams';
 import { createAnonOrUserClient } from '@/lib/server/supabaseAdmin';
-import { SITE_NAME, getSiteUrl } from '@/lib/seo';
+import { SITE_NAME, buildBreadcrumbJsonLd, getSiteUrl } from '@/lib/seo';
 
 export const dynamicParams = true;
 export const revalidate = 300;
@@ -23,7 +23,19 @@ async function fetchProductSeoRow(slug: string) {
     .maybeSingle();
 
   if (error || !data) return null;
-  return data;
+
+  const { data: reviewsData } = await client
+    .from('reviews')
+    .select('user_name, rating, title, comment, created_at')
+    .eq('product_id', data.id)
+    .eq('status', 'approved')
+    .order('created_at', { ascending: false })
+    .limit(5);
+
+  return {
+    product: data,
+    approvedReviews: Array.isArray(reviewsData) ? reviewsData : [],
+  };
 }
 
 export async function generateMetadata({
@@ -31,7 +43,8 @@ export async function generateMetadata({
 }: {
   params: { slug: string };
 }): Promise<Metadata> {
-  const product = await fetchProductSeoRow(params.slug);
+  const seoData = await fetchProductSeoRow(params.slug);
+  const product = seoData?.product;
   if (!product) {
     return {
       title: 'Garment Details',
@@ -47,6 +60,14 @@ export async function generateMetadata({
   return {
     title: product.name,
     description: description.slice(0, 160),
+    keywords: [
+      product.name,
+      product.category,
+      product.fabric,
+      'B2B MENSWEAR',
+      'menswear India',
+      'Tenkasi mens fashion',
+    ].filter(Boolean),
     alternates: {
       canonical: `/shop/${product.slug}`,
     },
@@ -55,6 +76,7 @@ export async function generateMetadata({
       description: description.slice(0, 160),
       url: `${getSiteUrl()}/shop/${product.slug}`,
       siteName: SITE_NAME,
+      locale: 'en_IN',
       type: 'website',
       images: images.map((url: string) => ({ url, alt: product.name })),
     },
@@ -72,7 +94,9 @@ export default async function ProductDetailPage({
 }: {
   params: { slug: string };
 }) {
-  const product = await fetchProductSeoRow(params.slug);
+  const seoData = await fetchProductSeoRow(params.slug);
+  const product = seoData?.product;
+  const approvedReviews = seoData?.approvedReviews || [];
   const siteUrl = getSiteUrl();
   const images = product && Array.isArray(product.images) ? product.images.filter(Boolean) : [];
   const reviewCount = Number(product?.review_count ?? 0);
@@ -102,6 +126,39 @@ export default async function ProductDetailPage({
               ? 'https://schema.org/InStock'
               : 'https://schema.org/OutOfStock',
           itemCondition: 'https://schema.org/NewCondition',
+          seller: {
+            '@type': 'Organization',
+            name: SITE_NAME,
+          },
+          shippingDetails: {
+            '@type': 'OfferShippingDetails',
+            shippingDestination: {
+              '@type': 'DefinedRegion',
+              addressCountry: 'IN',
+            },
+            deliveryTime: {
+              '@type': 'ShippingDeliveryTime',
+              handlingTime: {
+                '@type': 'QuantitativeValue',
+                minValue: 0,
+                maxValue: 1,
+                unitCode: 'DAY',
+              },
+              transitTime: {
+                '@type': 'QuantitativeValue',
+                minValue: 2,
+                maxValue: 5,
+                unitCode: 'DAY',
+              },
+            },
+          },
+          hasMerchantReturnPolicy: {
+            '@type': 'MerchantReturnPolicy',
+            applicableCountry: 'IN',
+            returnPolicyCategory: 'https://schema.org/MerchantReturnFiniteReturnWindow',
+            merchantReturnDays: 3,
+            returnMethod: 'https://schema.org/ReturnByMail',
+          },
         },
         ...(reviewCount > 0 && ratingValue > 0
           ? {
@@ -112,7 +169,37 @@ export default async function ProductDetailPage({
               },
             }
           : {}),
+        ...(approvedReviews.length > 0
+          ? {
+              review: approvedReviews.map((rev) => ({
+                '@type': 'Review',
+                author: {
+                  '@type': 'Person',
+                  name: rev.user_name || 'Verified Customer',
+                },
+                datePublished: rev.created_at
+                  ? new Date(String(rev.created_at)).toISOString().split('T')[0]
+                  : undefined,
+                name: rev.title,
+                reviewBody: rev.comment,
+                reviewRating: {
+                  '@type': 'Rating',
+                  ratingValue: Number(rev.rating || 5),
+                  bestRating: 5,
+                  worstRating: 1,
+                },
+              })),
+            }
+          : {}),
       }
+    : null;
+
+  const breadcrumbJsonLd = product
+    ? buildBreadcrumbJsonLd([
+        { name: 'Home', path: '/' },
+        { name: 'Shop', path: '/shop' },
+        { name: product.name, path: `/shop/${product.slug}` },
+      ])
     : null;
 
   return (
@@ -121,6 +208,12 @@ export default async function ProductDetailPage({
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(productJsonLd) }}
+        />
+      )}
+      {breadcrumbJsonLd && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }}
         />
       )}
       <ProductDetailClient />

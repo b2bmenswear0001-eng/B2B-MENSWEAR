@@ -33,6 +33,7 @@ import {
   DollarSign,
   Filter,
   ShieldAlert,
+  ShieldCheck,
   Eye,
   EyeOff,
   CheckCircle2,
@@ -76,6 +77,8 @@ export default function AdminPage() {
     isAdmin,
     adminAuthReady,
     refreshAdminSession,
+    login,
+    completeAuthSession,
     logout,
     sendPasswordResetEmail,
     formatPrice,
@@ -841,10 +844,22 @@ export default function AdminPage() {
   // ---------- Server-Verified Admin Authentication (Supabase Auth + /api/admin/session) ----------
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [auth2faChallengeToken, setAuth2faChallengeToken] = useState('');
+  const [auth2faOtpCode, setAuth2faOtpCode] = useState('');
   const [authError, setAuthError] = useState('');
   const [authInfo, setAuthInfo] = useState('');
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [isSendingAdminReset, setIsSendingAdminReset] = useState(false);
+
+  const [securityOverview, setSecurityOverview] = useState<{
+    require2faAllUsers: boolean;
+    stats: { totalUsers: number; usersWith2FA: number; usersPromptDismissed: number };
+    resendFromEmail: string;
+    isResendSandbox: boolean;
+    sitemapUrl: string;
+    robotsUrl: string;
+  } | null>(null);
+  const [isToggling2faPolicy, setIsToggling2faPolicy] = useState(false);
 
   const adminAuthorized = Boolean(authReady && adminAuthReady && user && isAdmin);
 
@@ -860,6 +875,7 @@ export default function AdminPage() {
       setAdminOrders([]);
       setGatewayStatus(null);
       setProdReadiness(null);
+      setSecurityOverview(null);
       return;
     }
     loadAdminOrders();
@@ -873,6 +889,11 @@ export default function AdminPage() {
     apiRequest<{ isAdmin: boolean; readiness?: typeof prodReadiness }>('/api/admin/session')
       .then((res) => {
         if (res.ok && res.data?.readiness) setProdReadiness(res.data.readiness);
+      })
+      .catch(() => {});
+    apiRequest<NonNullable<typeof securityOverview> & { ok?: boolean }>('/api/admin/security')
+      .then((res) => {
+        if (res.ok && res.data?.ok) setSecurityOverview(res.data);
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -895,6 +916,30 @@ export default function AdminPage() {
     }
   };
 
+  const handleToggleGlobal2fa = async (nextRequired: boolean) => {
+    if (isToggling2faPolicy) return;
+    setIsToggling2faPolicy(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; require2faAllUsers?: boolean; message?: string; error?: string }>(
+        '/api/admin/security',
+        {
+          method: 'POST',
+          body: JSON.stringify({ require2faAllUsers: nextRequired }),
+        }
+      );
+      if (res.ok && res.data?.ok) {
+        setSecurityOverview((prev) =>
+          prev ? { ...prev, require2faAllUsers: Boolean(res.data.require2faAllUsers) } : prev
+        );
+        showToast(res.data.message || '2F-Verify rollout setting updated!', 'success');
+      } else {
+        showToast(res.data?.error || 'Could not update 2F-Verify setting.', 'error');
+      }
+    } finally {
+      setIsToggling2faPolicy(false);
+    }
+  };
+
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) {
@@ -904,23 +949,61 @@ export default function AdminPage() {
     setIsAuthLoading(true);
     setAuthError('');
     setAuthInfo('');
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: authEmail.trim(),
-      password: authPassword,
-    });
-    if (error) {
+
+    try {
+      if (auth2faChallengeToken) {
+        const verifyRes = await fetch('/api/auth/otp/verify-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail.trim(),
+            otp: auth2faOtpCode.trim(),
+            challengeToken: auth2faChallengeToken,
+            purpose: 'login_2fa',
+          }),
+        });
+        const verifyData = await verifyRes.json();
+        if (!verifyRes.ok || !verifyData?.ok || !verifyData?.session) {
+          setAuthError(verifyData?.error || 'Invalid 2F-Verify OTP code.');
+          return;
+        }
+        await completeAuthSession(verifyData.session);
+        const verified = await refreshAdminSession(verifyData.session.access_token);
+        if (!verified) {
+          await supabase.auth.signOut();
+          setAuthError('This account is not authorized for portal access.');
+          return;
+        }
+        setAuth2faChallengeToken('');
+        setAuth2faOtpCode('');
+        setAuthPassword('');
+        return;
+      }
+
+      const loginRes = await login(authEmail.trim(), authPassword);
+      if (!loginRes.success) {
+        setAuthError(loginRes.message || 'Invalid credentials or access not authorized.');
+        return;
+      }
+
+      if (loginRes.requires2FA && loginRes.challengeToken) {
+        setAuth2faChallengeToken(loginRes.challengeToken);
+        setAuth2faOtpCode('');
+        setAuthInfo(loginRes.message);
+        return;
+      }
+
+      const { data: sessionRes } = await supabase.auth.getSession();
+      const verified = await refreshAdminSession(sessionRes?.session?.access_token);
+      if (!verified) {
+        await supabase.auth.signOut();
+        setAuthError('This account is not authorized for portal access.');
+        return;
+      }
+      setAuthPassword('');
+    } finally {
       setIsAuthLoading(false);
-      setAuthError('Invalid credentials or access not authorized.');
-      return;
     }
-    const verified = await refreshAdminSession(data.session?.access_token);
-    if (!verified) {
-      await supabase.auth.signOut();
-      setIsAuthLoading(false);
-      setAuthError('This account is not authorized for portal access.');
-      return;
-    }
-    setIsAuthLoading(false);
   };
 
   const handleAdminLogout = async () => {
@@ -1021,27 +1104,59 @@ export default function AdminPage() {
                 className="w-full border p-2.5 bg-neutral-50 focus:border-brand-black"
               />
             </div>
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-bold uppercase text-brand-black">Password</label>
-                <button
-                  type="button"
-                  onClick={handleAdminResetPassword}
-                  disabled={isSendingAdminReset}
-                  className="text-[11px] font-bold text-brand-red hover:underline disabled:opacity-50"
-                >
-                  {isSendingAdminReset ? 'Sending...' : 'Reset via Email'}
-                </button>
+            {auth2faChallengeToken ? (
+              <div className="p-4 bg-amber-50 border border-amber-300 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase text-amber-900">
+                    2F-Verify Email Code Required
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuth2faChallengeToken('');
+                      setAuth2faOtpCode('');
+                      setAuthInfo('');
+                    }}
+                    className="text-[10px] font-bold uppercase underline text-neutral-600"
+                  >
+                    Back
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  required
+                  value={auth2faOtpCode}
+                  onChange={(e) => setAuth2faOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter 6-digit 2F-Verify OTP"
+                  className="w-full border border-amber-400 p-2.5 bg-white font-mono text-base tracking-[0.35em] text-center font-bold"
+                />
               </div>
-              <input
-                type="password"
-                required
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full border p-2.5 bg-neutral-50 focus:border-brand-black"
-              />
-            </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold uppercase text-brand-black">Password</label>
+                  <button
+                    type="button"
+                    onClick={handleAdminResetPassword}
+                    disabled={isSendingAdminReset}
+                    className="text-[11px] font-bold text-brand-red hover:underline disabled:opacity-50"
+                  >
+                    {isSendingAdminReset ? 'Sending...' : 'Reset via Email'}
+                  </button>
+                </div>
+                <input
+                  type="password"
+                  required
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full border p-2.5 bg-neutral-50 focus:border-brand-black"
+                />
+              </div>
+            )}
 
             {authInfo && (
               <p className="text-green-700 font-semibold text-[11px] bg-green-50 border border-green-200 px-3 py-2">
@@ -1486,6 +1601,92 @@ export default function AdminPage() {
                     </p>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* 2F-Verify Rollout & Google SEO Sitemap Card */}
+            {securityOverview && (
+              <div className="bg-white p-6 border border-neutral-200 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-brand-red" />
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-brand-black">
+                      Account OTP Security (2F-Verify) &amp; Google SEO Sitemap
+                    </h3>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                      securityOverview.require2faAllUsers
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {securityOverview.require2faAllUsers
+                      ? '2F-Verify Required (All Users)'
+                      : '2F-Verify Suggested (Opt-In Mode)'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div className="p-4 border border-neutral-200 bg-neutral-50 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black uppercase text-brand-black">
+                        2F-Verify Rollout Policy
+                      </span>
+                      <span className="text-[11px] font-bold text-neutral-600">
+                        {securityOverview.stats.usersWith2FA} / {securityOverview.stats.totalUsers} users active
+                      </span>
+                    </div>
+                    <p className="text-neutral-600 text-[11px] leading-relaxed">
+                      New signups and Email OTP logins verify via Resend (<code className="font-mono">{securityOverview.resendFromEmail}</code>). Currently users are suggested to turn on <strong>2F-Verify</strong> in their account before enforcing it globally.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isToggling2faPolicy}
+                      onClick={() => handleToggleGlobal2fa(!securityOverview.require2faAllUsers)}
+                      className={`px-3 py-2 text-[11px] font-bold uppercase tracking-wider border transition-colors disabled:opacity-50 ${
+                        securityOverview.require2faAllUsers
+                          ? 'border-amber-600 text-amber-800 bg-white hover:bg-amber-50'
+                          : 'bg-brand-black text-white border-brand-black hover:bg-neutral-800'
+                      }`}
+                    >
+                      {isToggling2faPolicy
+                        ? 'Updating...'
+                        : securityOverview.require2faAllUsers
+                        ? 'Switch Back to Opt-In Suggestion Mode'
+                        : 'Enforce 2F-Verify for All Users'}
+                    </button>
+                  </div>
+
+                  <div className="p-4 border border-neutral-200 bg-neutral-50 space-y-2.5">
+                    <span className="font-black uppercase text-brand-black block">
+                      Google Search Console &amp; Sitemap URL
+                    </span>
+                    <div className="p-2.5 bg-white border border-neutral-200 flex items-center justify-between gap-2">
+                      <a
+                        href={securityOverview.sitemapUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-mono text-[11px] font-bold text-brand-red hover:underline truncate"
+                      >
+                        {securityOverview.sitemapUrl}
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(securityOverview.sitemapUrl);
+                          showToast('Sitemap URL copied!', 'success');
+                        }}
+                        className="px-2 py-1 border border-neutral-300 text-[10px] font-bold uppercase hover:border-brand-black shrink-0"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-neutral-600">
+                      Robots URL: <code className="font-mono text-brand-black">{securityOverview.robotsUrl}</code>
+                    </p>
+                  </div>
+                </div>
               </div>
             )}
           </div>

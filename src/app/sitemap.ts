@@ -27,7 +27,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
 
   const entries: MetadataRoute.Sitemap = STATIC_ROUTES.map((route) => ({
-    url: `${siteUrl}${route.path}`,
+    url: `${siteUrl}${route.path || '/'}`,
     lastModified: now,
     changeFrequency: route.changeFrequency,
     priority: route.priority,
@@ -40,7 +40,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   try {
     const [productsRes, categoriesRes] = await Promise.all([
-      client.from('products').select('slug, created_at').order('created_at', { ascending: false }),
+      client
+        .from('products')
+        .select('slug, images, created_at')
+        .order('created_at', { ascending: false }),
       client.from('categories').select('slug, is_active, created_at'),
     ]);
 
@@ -59,11 +62,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     if (!productsRes.error && Array.isArray(productsRes.data)) {
       for (const prod of productsRes.data) {
         if (!prod.slug) continue;
+        const images = Array.isArray(prod.images)
+          ? prod.images.map((u) => String(u).trim()).filter((u) => /^https?:\/\//i.test(u))
+          : [];
         entries.push({
           url: `${siteUrl}/shop/${encodeURIComponent(String(prod.slug))}`,
           lastModified: prod.created_at ? new Date(String(prod.created_at)) : now,
           changeFrequency: 'weekly',
           priority: 0.85,
+          ...(images.length > 0 ? { images: images.slice(0, 5) } : {}),
         });
       }
     }

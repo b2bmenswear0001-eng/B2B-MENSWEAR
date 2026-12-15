@@ -149,7 +149,19 @@ interface StoreContextType {
   refreshAdminSession: (accessToken?: string) => Promise<boolean>;
   isPasswordRecovery: boolean;
   clearPasswordRecovery: () => void;
-  login: (email: string, password: string) => Promise<{ success: boolean; message: string }>;
+  login: (
+    email: string,
+    password: string
+  ) => Promise<{
+    success: boolean;
+    message: string;
+    requires2FA?: boolean;
+    challengeToken?: string;
+    maskedEmail?: string;
+    enforcedGlobally?: boolean;
+    suggest2FA?: boolean;
+  }>;
+  completeAuthSession: (session: { access_token: string; refresh_token: string }) => Promise<void>;
   register: (email: string, password: string, name: string, phone?: string) => Promise<{ success: boolean; message: string }>;
   loginWithOAuth: (provider: 'google', redirectPath?: string) => Promise<{ success: boolean; message: string }>;
   sendPasswordResetEmail: (email: string) => Promise<{ success: boolean; message: string }>;
@@ -1135,17 +1147,65 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     showToast('Banner removed', 'info');
   };
 
-  // Auth & Profile (Supabase Auth)
-  const login = async (email: string, password: string): Promise<{ success: boolean; message: string }> => {
+  // Auth & Profile (Supabase Auth + Server Email OTP / 2F-Verify)
+  const completeAuthSession = async (session: { access_token: string; refresh_token: string }) => {
+    if (!supabase) return;
+    await supabase.auth.setSession({
+      access_token: session.access_token,
+      refresh_token: session.refresh_token,
+    });
+  };
+
+  const login = async (
+    email: string,
+    password: string
+  ): Promise<{
+    success: boolean;
+    message: string;
+    requires2FA?: boolean;
+    challengeToken?: string;
+    maskedEmail?: string;
+    enforcedGlobally?: boolean;
+    suggest2FA?: boolean;
+  }> => {
     if (!isSupabaseConfigured() || !supabase) {
       return { success: false, message: 'Authentication is not configured' };
     }
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-    if (error) return { success: false, message: error.message };
-    return { success: true, message: 'Signed in successfully' };
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        return { success: false, message: data?.error || 'Invalid login credentials.' };
+      }
+
+      if (data.requires2FA) {
+        return {
+          success: true,
+          requires2FA: true,
+          challengeToken: data.challengeToken,
+          maskedEmail: data.maskedEmail,
+          enforcedGlobally: Boolean(data.enforcedGlobally),
+          message: data.message || '2F-Verify code sent to your email.',
+        };
+      }
+
+      if (data.session?.access_token && data.session?.refresh_token) {
+        await completeAuthSession(data.session);
+      }
+
+      return {
+        success: true,
+        requires2FA: false,
+        suggest2FA: Boolean(data.suggest2FA),
+        message: data.message || 'Signed in successfully',
+      };
+    } catch {
+      return { success: false, message: 'Unable to sign in right now. Please retry.' };
+    }
   };
 
   const register = async (
@@ -1345,6 +1405,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isPasswordRecovery,
         clearPasswordRecovery,
         login,
+        completeAuthSession,
         register,
         loginWithOAuth,
         sendPasswordResetEmail,

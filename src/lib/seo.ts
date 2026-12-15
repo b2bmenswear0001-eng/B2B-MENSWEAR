@@ -16,15 +16,26 @@ export function buildPageMetadata(options: {
   description: string;
   path: string;
   noIndex?: boolean;
+  keywords?: string[];
 }): Metadata {
   const url = `${getSiteUrl()}${options.path}`;
   return {
     title: options.title,
     description: options.description,
+    ...(options.keywords ? { keywords: options.keywords } : {}),
     alternates: options.noIndex ? undefined : { canonical: options.path },
     robots: options.noIndex
       ? { index: false, follow: false }
-      : { index: true, follow: true },
+      : {
+          index: true,
+          follow: true,
+          googleBot: {
+            index: true,
+            follow: true,
+            'max-image-preview': 'large',
+            'max-snippet': -1,
+          },
+        },
     openGraph: options.noIndex
       ? undefined
       : {
@@ -38,12 +49,27 @@ export function buildPageMetadata(options: {
   };
 }
 
+export function buildBreadcrumbJsonLd(items: Array<{ name: string; path: string }>) {
+  const siteUrl = getSiteUrl();
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: items.map((item, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: item.name,
+      item: `${siteUrl}${item.path}`,
+    })),
+  };
+}
+
 export function getOrganizationJsonLd() {
   const siteUrl = getSiteUrl();
   return [
     {
       '@context': 'https://schema.org',
       '@type': 'ClothingStore',
+      '@id': `${siteUrl}/#store`,
       name: SITE_NAME,
       url: siteUrl,
       logo: `${siteUrl}/logo.svg`,
@@ -51,8 +77,14 @@ export function getOrganizationJsonLd() {
       description: DEFAULT_DESCRIPTION,
       telephone: '+91-95859-87055',
       email: 'b2bmenswear0001@gmail.com',
-      priceRange: '₹₹',
+      priceRange: '₹500 - ₹10,000',
       currenciesAccepted: 'INR',
+      paymentAccepted: 'UPI, Cashfree Online, Credit Card, Debit Card, Cash on Delivery',
+      areaServed: {
+        '@type': 'Country',
+        name: 'India',
+      },
+      hasMap: 'https://maps.google.com/?q=8.9560816931504,77.3074558616238',
       address: {
         '@type': 'PostalAddress',
         streetAddress: '95/1, S Car St',
@@ -65,6 +97,13 @@ export function getOrganizationJsonLd() {
         '@type': 'GeoCoordinates',
         latitude: 8.9560816931504,
         longitude: 77.3074558616238,
+      },
+      contactPoint: {
+        '@type': 'ContactPoint',
+        telephone: '+91-95859-87055',
+        contactType: 'customer service',
+        areaServed: 'IN',
+        availableLanguage: ['English', 'Tamil'],
       },
       openingHoursSpecification: [
         {
@@ -86,8 +125,10 @@ export function getOrganizationJsonLd() {
     {
       '@context': 'https://schema.org',
       '@type': 'WebSite',
+      '@id': `${siteUrl}/#website`,
       name: SITE_NAME,
       url: siteUrl,
+      publisher: { '@id': `${siteUrl}/#store` },
       potentialAction: {
         '@type': 'SearchAction',
         target: `${siteUrl}/shop?q={search_term_string}`,

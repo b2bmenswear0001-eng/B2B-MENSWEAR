@@ -53,6 +53,7 @@ function AccountContent() {
     isPasswordRecovery,
     clearPasswordRecovery,
     login, 
+    completeAuthSession,
     register,
     loginWithOAuth,
     sendPasswordResetEmail,
@@ -76,13 +77,33 @@ function AccountContent() {
 
   const [activeTab, setActiveTab] = useState<'profile' | 'orders' | 'wishlist' | 'addresses'>('orders');
   
-  // Auth form states
+  // Auth form & Email OTP / 2F-Verify states
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authName, setAuthName] = useState('');
   const [authPhone, setAuthPhone] = useState('');
   const [resetEmailSentMessage, setResetEmailSentMessage] = useState('');
+
+  // Pending Email OTP challenge (Signup / Email OTP Login / 2F-Verify Login / Forgot Password OTP)
+  const [otpChallengeToken, setOtpChallengeToken] = useState('');
+  const [otpPurpose, setOtpPurpose] = useState<'signup' | 'login_otp' | 'login_2fa' | 'password_reset' | ''>('');
+  const [otpCodeInput, setOtpCodeInput] = useState('');
+  const [otpCooldownSec, setOtpCooldownSec] = useState(0);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+
+  // Signed-in 2F-Verify state & suggestion prompt
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [twoFactorGlobalRequired, setTwoFactorGlobalRequired] = useState(false);
+  const [show2FASuggestionBanner, setShow2FASuggestionBanner] = useState(false);
+  const [isUpdating2FA, setIsUpdating2FA] = useState(false);
+  const [enable2FAOtpOpen, setEnable2FAOtpOpen] = useState(false);
+  const [enable2FAChallengeToken, setEnable2FAChallengeToken] = useState('');
+  const [enable2FAOtpCode, setEnable2FAOtpCode] = useState('');
+  const [twoFactorOtpCooldownSec, setTwoFactorOtpCooldownSec] = useState(0);
+  const [disable2FAOtpOpen, setDisable2FAOtpOpen] = useState(false);
+  const [disable2FAChallengeToken, setDisable2FAChallengeToken] = useState('');
+  const [disable2FAOtpCode, setDisable2FAOtpCode] = useState('');
 
   // Password recovery / change password states
   const tokenHashParam = searchParams.get('token_hash');
@@ -441,10 +462,213 @@ function AccountContent() {
     if (user) {
       setEditName(user.name);
       setEditPhone(user.phone);
+      apiRequest<{
+        ok?: boolean;
+        twoFactorEnabled?: boolean;
+        globalRequired?: boolean;
+        shouldSuggestPrompt?: boolean;
+      }>('/api/auth/2fa')
+        .then((res) => {
+          if (res.ok && res.data?.ok) {
+            setTwoFactorEnabled(Boolean(res.data.twoFactorEnabled));
+            setTwoFactorGlobalRequired(Boolean(res.data.globalRequired));
+            setShow2FASuggestionBanner(Boolean(res.data.shouldSuggestPrompt));
+          }
+        })
+        .catch(() => {});
+    } else {
+      setTwoFactorEnabled(false);
+      setTwoFactorGlobalRequired(false);
+      setShow2FASuggestionBanner(false);
+      setEnable2FAOtpOpen(false);
+      setEnable2FAChallengeToken('');
+      setEnable2FAOtpCode('');
+      setDisable2FAOtpOpen(false);
+      setDisable2FAChallengeToken('');
+      setDisable2FAOtpCode('');
     }
   }, [user]);
 
+  useEffect(() => {
+    if (otpCooldownSec <= 0) return;
+    const t = setTimeout(() => setOtpCooldownSec((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [otpCooldownSec]);
+
+  useEffect(() => {
+    if (twoFactorOtpCooldownSec <= 0) return;
+    const t = setTimeout(() => setTwoFactorOtpCooldownSec((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [twoFactorOtpCooldownSec]);
+
+  const resetOtpFlowState = () => {
+    setOtpChallengeToken('');
+    setOtpPurpose('');
+    setOtpCodeInput('');
+    setResetNewPassword('');
+  };
+
+  const handleStartEnable2FA = async () => {
+    if (isUpdating2FA || !user?.email) return;
+    setIsUpdating2FA(true);
+    try {
+      const res = await apiRequest<{
+        ok?: boolean;
+        challengeToken?: string;
+        cooldownSeconds?: number;
+        message?: string;
+        error?: string;
+      }>('/api/auth/otp/send', {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'enable_2fa', email: user.email }),
+      });
+      if (res.ok && res.data?.challengeToken) {
+        setEnable2FAChallengeToken(res.data.challengeToken);
+        setEnable2FAOtpCode('');
+        setEnable2FAOtpOpen(true);
+        setTwoFactorOtpCooldownSec(Number(res.data.cooldownSeconds || 45));
+        showToast(res.data.message || `6-digit confirmation OTP sent to ${user.email}.`, 'success');
+      } else {
+        if (res.data?.cooldownSeconds) {
+          setTwoFactorOtpCooldownSec(Number(res.data.cooldownSeconds));
+        }
+        showToast(res.data?.error || 'Could not send 2F-Verify activation OTP.', 'error');
+      }
+    } finally {
+      setIsUpdating2FA(false);
+    }
+  };
+
+  const handleConfirmEnable2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isUpdating2FA) return;
+    setIsUpdating2FA(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; message?: string; error?: string }>('/api/auth/2fa', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'enable',
+          otp: enable2FAOtpCode.trim(),
+          challengeToken: enable2FAChallengeToken,
+        }),
+      });
+      if (res.ok && res.data?.ok) {
+        setTwoFactorEnabled(true);
+        setShow2FASuggestionBanner(false);
+        setEnable2FAOtpOpen(false);
+        setEnable2FAChallengeToken('');
+        setEnable2FAOtpCode('');
+        showToast(res.data.message || '2F-Verify turned ON!', 'success');
+      } else {
+        showToast(res.data?.error || 'Invalid or expired OTP code.', 'error');
+      }
+    } finally {
+      setIsUpdating2FA(false);
+    }
+  };
+
+  const handleDismiss2FASuggestion = async () => {
+    setShow2FASuggestionBanner(false);
+    setEnable2FAOtpOpen(false);
+    await apiRequest('/api/auth/2fa', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'dismiss_prompt' }),
+    }).catch(() => {});
+  };
+
+  const handleStartDisable2FA = async () => {
+    if (isUpdating2FA || !user?.email) return;
+    setIsUpdating2FA(true);
+    try {
+      const res = await apiRequest<{
+        ok?: boolean;
+        challengeToken?: string;
+        cooldownSeconds?: number;
+        message?: string;
+        error?: string;
+      }>('/api/auth/otp/send', {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'disable_2fa', email: user.email }),
+      });
+      if (res.ok && res.data?.challengeToken) {
+        setDisable2FAChallengeToken(res.data.challengeToken);
+        setDisable2FAOtpCode('');
+        setDisable2FAOtpOpen(true);
+        setTwoFactorOtpCooldownSec(Number(res.data.cooldownSeconds || 45));
+        showToast(res.data.message || 'Verification OTP sent to your email.', 'success');
+      } else {
+        if (res.data?.cooldownSeconds) {
+          setTwoFactorOtpCooldownSec(Number(res.data.cooldownSeconds));
+        }
+        showToast(res.data?.error || 'Could not send confirmation OTP.', 'error');
+      }
+    } finally {
+      setIsUpdating2FA(false);
+    }
+  };
+
+  const handleConfirmDisable2FA = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isUpdating2FA) return;
+    setIsUpdating2FA(true);
+    try {
+      const res = await apiRequest<{ ok?: boolean; message?: string; error?: string }>('/api/auth/2fa', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'disable',
+          otp: disable2FAOtpCode,
+          challengeToken: disable2FAChallengeToken,
+        }),
+      });
+      if (res.ok && res.data?.ok) {
+        setTwoFactorEnabled(false);
+        setDisable2FAOtpOpen(false);
+        setDisable2FAOtpCode('');
+        showToast(res.data.message || '2F-Verify turned off.', 'info');
+      } else {
+        showToast(res.data?.error || 'Invalid OTP code.', 'error');
+      }
+    } finally {
+      setIsUpdating2FA(false);
+    }
+  };
+
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+
+  const handleRequestOtp = async (purpose: 'signup' | 'login_otp' | 'password_reset') => {
+    const cleanEmail = authEmail.trim();
+    if (!cleanEmail) {
+      showToast('Please enter your email address first.', 'error');
+      return;
+    }
+    setIsAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          purpose,
+          email: cleanEmail,
+          name: authName.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        if (data?.cooldownSeconds) setOtpCooldownSec(Number(data.cooldownSeconds));
+        showToast(data?.error || 'Could not send Email OTP.', 'error');
+        return;
+      }
+      setOtpChallengeToken(String(data.challengeToken || ''));
+      setOtpPurpose(purpose);
+      setOtpCodeInput('');
+      setOtpCooldownSec(Number(data.cooldownSeconds || 45));
+      showToast(data.message || `6-digit OTP sent to ${cleanEmail}`, 'success');
+    } catch {
+      showToast('Network error sending verification OTP.', 'error');
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -452,36 +676,114 @@ function AccountContent() {
     setIsAuthSubmitting(true);
     setResetEmailSentMessage('');
     try {
+      // Case 1: Reset Password via Email OTP
       if (authMode === 'forgot') {
-        const res = await sendPasswordResetEmail(authEmail);
-        if (res.success) {
-          setResetEmailSentMessage(res.message);
-          showToast(res.message, 'success');
+        if (!otpChallengeToken || otpPurpose !== 'password_reset') {
+          setIsAuthSubmitting(false);
+          await handleRequestOtp('password_reset');
+          return;
+        }
+        const res = await fetch('/api/auth/otp/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail.trim(),
+            otp: otpCodeInput.trim(),
+            challengeToken: otpChallengeToken,
+            newPassword: resetNewPassword,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data?.ok) {
+          showToast(data.message, 'success');
+          resetOtpFlowState();
+          setAuthMode('login');
         } else {
-          showToast(res.message, 'error');
+          showToast(data?.error || 'Could not reset password.', 'error');
         }
         return;
       }
 
-      if (authMode === 'login') {
-        const res = await login(authEmail, authPassword);
-        if (res.success) {
-          showToast(res.message, 'success');
-          setAuthPassword('');
-        } else {
-          showToast(res.message, 'error');
-        }
-      } else {
-        const res = await register(authEmail, authPassword, authName, authPhone);
-        if (res.success) {
-          showToast(res.message, 'success');
-          setAuthPassword('');
-          if (res.message.includes('check your email')) {
-            setAuthMode('login');
+      // Case 2: Account Creation with Mandatory Email OTP Verification
+      if (authMode === 'register') {
+        if (!otpChallengeToken || otpPurpose !== 'signup') {
+          if (authPassword.length < 6) {
+            showToast('Password must be at least 6 characters long.', 'error');
+            return;
           }
-        } else {
-          showToast(res.message, 'error');
+          setIsAuthSubmitting(false);
+          await handleRequestOtp('signup');
+          return;
         }
+
+        const res = await fetch('/api/auth/signup-verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail.trim(),
+            password: authPassword,
+            name: authName.trim(),
+            phone: authPhone.trim(),
+            otp: otpCodeInput.trim(),
+            challengeToken: otpChallengeToken,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          showToast(data?.error || 'OTP verification failed.', 'error');
+          return;
+        }
+        resetOtpFlowState();
+        setAuthPassword('');
+        if (data.session) {
+          await completeAuthSession(data.session);
+          setShow2FASuggestionBanner(true);
+        } else {
+          setAuthMode('login');
+        }
+        showToast(data.message || 'Account created & email verified!', 'success');
+        return;
+      }
+
+      // Case 3A: Completing 2F-Verify Email OTP verification after Password login
+      if (otpPurpose === 'login_2fa' && otpChallengeToken) {
+        const res = await fetch('/api/auth/otp/verify-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail.trim(),
+            otp: otpCodeInput.trim(),
+            challengeToken: otpChallengeToken,
+            purpose: 'login_2fa',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok || !data?.session) {
+          showToast(data?.error || 'Invalid or expired OTP code.', 'error');
+          return;
+        }
+        resetOtpFlowState();
+        setAuthPassword('');
+        await completeAuthSession(data.session);
+        if (data.suggest2FA) setShow2FASuggestionBanner(true);
+        showToast(data.message || 'Signed in securely!', 'success');
+        return;
+      }
+
+      // Case 3B: Password Login (automatically detects if 2F-Verify is enabled in user profile or globally)
+      const res = await login(authEmail, authPassword);
+      if (res.success && res.requires2FA && res.challengeToken) {
+        setOtpPurpose('login_2fa');
+        setOtpChallengeToken(res.challengeToken);
+        setOtpCodeInput('');
+        setOtpCooldownSec(45);
+        showToast(res.message, 'info');
+      } else if (res.success) {
+        showToast(res.message, 'success');
+        setAuthPassword('');
+        if (res.suggest2FA) setShow2FASuggestionBanner(true);
+      } else {
+        showToast(res.message, 'error');
       }
     } finally {
       setIsAuthSubmitting(false);
@@ -711,19 +1013,21 @@ function AccountContent() {
             </h1>
             <p className="text-xs text-neutral-500 mt-1">
               {authMode === 'login'
-                ? 'Sign in to add items to cart, complete checkout, and track orders.'
+                ? 'Sign in with your email and password. If 2F-Verify is turned on in your profile, an email OTP step will appear automatically.'
                 : authMode === 'register'
-                ? 'Create your account to shop, track orders, and unlock expedited checkouts.'
-                : 'Enter your registered email address and we will send you a password reset link.'}
+                ? 'Create your account with Email OTP verification to shop, track orders, and unlock expedited checkouts.'
+                : 'Enter your registered email address and we will send a 6-digit password reset OTP.'}
             </p>
           </div>
 
           {authMode !== 'forgot' && (
             <div className="flex border-b border-neutral-200 mb-6 text-xs font-bold uppercase">
               <button
+                type="button"
                 onClick={() => {
                   setAuthMode('login');
                   setResetEmailSentMessage('');
+                  resetOtpFlowState();
                 }}
                 className={`flex-1 py-2.5 text-center border-b-2 transition-colors ${
                   authMode === 'login' ? 'border-brand-red text-brand-red' : 'border-transparent text-neutral-400 hover:text-black'
@@ -732,9 +1036,11 @@ function AccountContent() {
                 Sign In
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setAuthMode('register');
                   setResetEmailSentMessage('');
+                  resetOtpFlowState();
                 }}
                 className={`flex-1 py-2.5 text-center border-b-2 transition-colors ${
                   authMode === 'register' ? 'border-brand-red text-brand-red' : 'border-transparent text-neutral-400 hover:text-black'
@@ -753,10 +1059,11 @@ function AccountContent() {
                   <input
                     type="text"
                     required
+                    disabled={Boolean(otpChallengeToken && otpPurpose === 'signup')}
                     value={authName}
                     onChange={(e) => setAuthName(e.target.value)}
                     placeholder="Rohit Sharma"
-                    className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black"
+                    className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -764,10 +1071,11 @@ function AccountContent() {
                   <input
                     type="tel"
                     required
+                    disabled={Boolean(otpChallengeToken && otpPurpose === 'signup')}
                     value={authPhone}
                     onChange={(e) => setAuthPhone(e.target.value)}
                     placeholder="+91 98765 43210"
-                    className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black"
+                    className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black disabled:opacity-60"
                   />
                 </div>
               </>
@@ -778,14 +1086,16 @@ function AccountContent() {
               <input
                 type="email"
                 required
+                disabled={Boolean(otpChallengeToken)}
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
                 placeholder="client@b2bmenswear.com"
-                className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black"
+                className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black disabled:opacity-60"
               />
             </div>
 
-            {authMode !== 'forgot' && (
+            {((authMode === 'login' && !(otpChallengeToken && otpPurpose === 'login_2fa')) ||
+              authMode === 'register') && (
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="font-bold uppercase tracking-wider text-brand-black">Password</label>
@@ -795,6 +1105,7 @@ function AccountContent() {
                       onClick={() => {
                         setAuthMode('forgot');
                         setResetEmailSentMessage('');
+                        resetOtpFlowState();
                       }}
                       className="text-[11px] font-bold text-brand-red hover:underline"
                     >
@@ -805,11 +1116,86 @@ function AccountContent() {
                 <input
                   type="password"
                   required
+                  minLength={6}
+                  disabled={Boolean(otpChallengeToken && otpPurpose === 'signup')}
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black"
+                  className="w-full border border-neutral-300 p-2.5 bg-neutral-50 focus:outline-none focus:border-brand-black disabled:opacity-60"
                 />
+              </div>
+            )}
+
+            {otpChallengeToken && otpPurpose && (
+              <div className="p-4 bg-amber-50 border border-amber-300 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 block">
+                      {otpPurpose === 'login_2fa'
+                        ? '2F-VERIFY SECURITY STEP'
+                        : otpPurpose === 'signup'
+                        ? 'EMAIL VERIFICATION OTP'
+                        : otpPurpose === 'password_reset'
+                        ? 'PASSWORD RESET OTP'
+                        : 'LOGIN OTP SENT'}
+                    </span>
+                    <p className="text-[11px] text-amber-800 mt-0.5">
+                      Enter the 6-digit code sent via Resend to <strong>{authEmail}</strong>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetOtpFlowState}
+                    className="text-[10px] font-bold uppercase text-neutral-600 hover:text-brand-black underline shrink-0"
+                  >
+                    Edit Details
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  required
+                  value={otpCodeInput}
+                  onChange={(e) => setOtpCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter 6-digit OTP (e.g. 482910)"
+                  className="w-full border border-amber-400 bg-white p-2.5 font-mono text-base tracking-[0.35em] text-center font-bold focus:outline-none focus:border-brand-black"
+                />
+
+                {otpPurpose === 'password_reset' && (
+                  <div>
+                    <label className="font-bold uppercase tracking-wider text-brand-black block mb-1">
+                      New Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder="Minimum 6 characters"
+                      className="w-full border border-neutral-300 bg-white p-2.5 focus:outline-none focus:border-brand-black"
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-neutral-600">Valid for 10 minutes</span>
+                  {otpPurpose !== 'login_2fa' ? (
+                    <button
+                      type="button"
+                      disabled={otpCooldownSec > 0 || isAuthSubmitting}
+                      onClick={() => handleRequestOtp(otpPurpose)}
+                      className="font-bold text-brand-red hover:underline disabled:text-neutral-400"
+                    >
+                      {otpCooldownSec > 0 ? `Resend in ${otpCooldownSec}s` : 'Resend OTP'}
+                    </button>
+                  ) : (
+                    <span className="text-neutral-600">Check inbox / spam</span>
+                  )}
+                </div>
               </div>
             )}
 
@@ -827,11 +1213,17 @@ function AccountContent() {
             >
               {isAuthSubmitting
                 ? 'Please wait...'
-                : authMode === 'login'
-                ? 'Sign In to Account'
                 : authMode === 'register'
-                ? 'Create Gentleman Account'
-                : 'Send Reset Link via Email'}
+                ? otpChallengeToken && otpPurpose === 'signup'
+                  ? 'Verify Email OTP & Create Account'
+                  : 'Send Email Verification OTP'
+                : authMode === 'forgot'
+                ? otpChallengeToken && otpPurpose === 'password_reset'
+                  ? 'Verify OTP & Reset Password'
+                  : 'Send Reset OTP via Email'
+                : otpChallengeToken && otpPurpose === 'login_2fa'
+                ? 'Verify 2F-Verify Code & Sign In'
+                : 'Sign In to Account'}
             </button>
 
             {authMode === 'forgot' && (
@@ -840,6 +1232,7 @@ function AccountContent() {
                 onClick={() => {
                   setAuthMode('login');
                   setResetEmailSentMessage('');
+                  resetOtpFlowState();
                 }}
                 className="w-full text-center text-xs font-bold uppercase tracking-wider text-neutral-600 hover:text-brand-black pt-2"
               >
@@ -895,7 +1288,7 @@ function AccountContent() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* User Header Greeting */}
-        <div className="bg-neutral-900 text-white p-6 sm:p-8 border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+        <div className="bg-neutral-900 text-white p-6 sm:p-8 border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div className="flex items-center gap-4">
             <div className="w-14 h-14 bg-brand-red text-white flex items-center justify-center font-bold text-xl uppercase font-display border border-white/20">
               {user.name.charAt(0)}
@@ -919,6 +1312,99 @@ function AccountContent() {
             <span>Sign Out</span>
           </button>
         </div>
+
+        {/* 2F-Verify Security Suggestion Banner (asks users to turn ON 2F-Verify before mandatory rollout) */}
+        {show2FASuggestionBanner && !twoFactorEnabled && !twoFactorGlobalRequired && (
+          <div className="mb-8 p-4 sm:p-5 bg-amber-50 border-2 border-amber-300 shadow-sm space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
+                <div className="text-xs">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-200 px-2 py-0.5 inline-block mb-1">
+                    Recommended Account Security
+                  </span>
+                  <h2 className="text-sm font-black uppercase text-brand-black">
+                    Turn On 2F-Verify (Email OTP) for Your Account
+                  </h2>
+                  <p className="text-neutral-700 mt-1">
+                    Protect your orders, refunds, and personal details. With <strong>2F-Verify</strong> enabled, we send a 6-digit OTP code to{' '}
+                    <strong>{user.email}</strong> on every password login. Enable it early before 2F-Verify becomes required for all users.
+                  </p>
+                </div>
+              </div>
+              {!enable2FAOtpOpen && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isUpdating2FA}
+                    onClick={handleStartEnable2FA}
+                    className="btn-red py-2.5 px-4 text-xs font-bold uppercase tracking-wider disabled:opacity-50"
+                  >
+                    {isUpdating2FA ? 'Sending OTP...' : 'Turn On 2F-Verify Now'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDismiss2FASuggestion}
+                    className="border border-neutral-300 bg-white hover:border-brand-black py-2.5 px-3 text-xs font-bold uppercase text-neutral-600"
+                  >
+                    Maybe Later
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {enable2FAOtpOpen && (
+              <form
+                onSubmit={handleConfirmEnable2FA}
+                className="p-3 sm:p-4 bg-white border border-amber-300 flex flex-col sm:flex-row sm:items-center gap-3 text-xs"
+              >
+                <div className="flex-1">
+                  <p className="font-bold text-brand-black mb-1">
+                    Enter the 6-digit Email OTP sent to {user.email} to turn ON 2F-Verify:
+                  </p>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    required
+                    value={enable2FAOtpCode}
+                    onChange={(e) => setEnable2FAOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter 6-digit OTP"
+                    className="w-full sm:max-w-xs border border-neutral-300 bg-neutral-50 p-2 font-mono text-sm tracking-[0.3em] font-bold"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="submit"
+                    disabled={isUpdating2FA}
+                    className="btn-red py-2 px-4 text-[11px] font-bold uppercase disabled:opacity-50"
+                  >
+                    {isUpdating2FA ? 'Verifying...' : 'Confirm & Turn On'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={twoFactorOtpCooldownSec > 0 || isUpdating2FA}
+                    onClick={handleStartEnable2FA}
+                    className="border border-neutral-300 bg-white py-2 px-3 text-[11px] font-bold uppercase disabled:opacity-50"
+                  >
+                    {twoFactorOtpCooldownSec > 0 ? `Resend (${twoFactorOtpCooldownSec}s)` : 'Resend OTP'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnable2FAOtpOpen(false);
+                      setEnable2FAOtpCode('');
+                    }}
+                    className="border border-neutral-300 bg-white py-2 px-3 text-[11px] font-bold uppercase text-neutral-600"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
 
         {/* Tab Navigation & Content Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -1457,6 +1943,147 @@ function AccountContent() {
                     Save Profile Changes
                   </button>
                 </form>
+
+                {/* Two-Factor Authentication (2F-Verify via Email OTP) */}
+                <div className="mt-10 pt-8 border-t border-neutral-200 max-w-md space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-black uppercase tracking-tight text-brand-black flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-brand-red" />
+                      <span>2F-Verify (2-Step Email OTP)</span>
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        twoFactorGlobalRequired || twoFactorEnabled
+                          ? 'bg-green-100 text-green-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {twoFactorGlobalRequired
+                        ? 'Required Globally'
+                        : twoFactorEnabled
+                        ? 'Active'
+                        : 'Recommended · Off'}
+                    </span>
+                  </div>
+
+                  <div className="p-4 bg-neutral-50 border border-neutral-200 space-y-3 text-xs">
+                    <p className="text-neutral-600 leading-relaxed">
+                      When <strong>2F-Verify</strong> is turned ON, signing in with your password requires a one-time 6-digit verification OTP sent to{' '}
+                      <strong>{user.email}</strong> via Resend.
+                    </p>
+
+                    {!twoFactorEnabled && !twoFactorGlobalRequired && !enable2FAOtpOpen && (
+                      <button
+                        type="button"
+                        disabled={isUpdating2FA}
+                        onClick={handleStartEnable2FA}
+                        className="btn-red py-2.5 px-4 text-xs font-bold uppercase tracking-wider disabled:opacity-50"
+                      >
+                        {isUpdating2FA ? 'Sending OTP...' : 'Turn On 2F-Verify'}
+                      </button>
+                    )}
+
+                    {!twoFactorEnabled && !twoFactorGlobalRequired && enable2FAOtpOpen && (
+                      <form onSubmit={handleConfirmEnable2FA} className="space-y-2.5 pt-2 border-t border-neutral-200">
+                        <p className="text-[11px] font-semibold text-neutral-700">
+                          Enter the 6-digit OTP sent to {user.email} to turn ON 2F-Verify:
+                        </p>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          required
+                          value={enable2FAOtpCode}
+                          onChange={(e) => setEnable2FAOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-digit OTP"
+                          className="w-full border border-neutral-300 bg-white p-2 font-mono text-sm tracking-widest"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="submit"
+                            disabled={isUpdating2FA}
+                            className="btn-red py-2 px-4 text-[11px] font-bold uppercase disabled:opacity-50"
+                          >
+                            {isUpdating2FA ? 'Verifying...' : 'Confirm Turn On'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={twoFactorOtpCooldownSec > 0 || isUpdating2FA}
+                            onClick={handleStartEnable2FA}
+                            className="border border-neutral-300 bg-white py-2 px-3 text-[11px] font-bold uppercase disabled:opacity-50"
+                          >
+                            {twoFactorOtpCooldownSec > 0 ? `Resend (${twoFactorOtpCooldownSec}s)` : 'Resend OTP'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEnable2FAOtpOpen(false);
+                              setEnable2FAOtpCode('');
+                            }}
+                            className="border border-neutral-300 bg-white py-2 px-3 text-[11px] font-bold uppercase"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {twoFactorEnabled && !twoFactorGlobalRequired && !disable2FAOtpOpen && (
+                      <button
+                        type="button"
+                        disabled={isUpdating2FA}
+                        onClick={handleStartDisable2FA}
+                        className="border border-neutral-300 bg-white hover:border-red-600 hover:text-red-700 py-2 px-4 text-[11px] font-bold uppercase disabled:opacity-50"
+                      >
+                        {isUpdating2FA ? 'Sending OTP...' : 'Turn Off 2F-Verify'}
+                      </button>
+                    )}
+
+                    {disable2FAOtpOpen && (
+                      <form onSubmit={handleConfirmDisable2FA} className="space-y-2.5 pt-2 border-t border-neutral-200">
+                        <p className="text-[11px] font-semibold text-neutral-700">
+                          Enter the 6-digit OTP sent to {user.email} to turn off 2F-Verify:
+                        </p>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="\d{6}"
+                          maxLength={6}
+                          required
+                          value={disable2FAOtpCode}
+                          onChange={(e) => setDisable2FAOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="6-digit OTP"
+                          className="w-full border border-neutral-300 bg-white p-2 font-mono text-sm tracking-widest"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="submit"
+                            disabled={isUpdating2FA}
+                            className="btn-black py-2 px-4 text-[11px] font-bold uppercase disabled:opacity-50"
+                          >
+                            {isUpdating2FA ? 'Confirming...' : 'Confirm Turn Off'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={twoFactorOtpCooldownSec > 0 || isUpdating2FA}
+                            onClick={handleStartDisable2FA}
+                            className="border border-neutral-300 bg-white py-2 px-3 text-[11px] font-bold uppercase disabled:opacity-50"
+                          >
+                            {twoFactorOtpCooldownSec > 0 ? `Resend (${twoFactorOtpCooldownSec}s)` : 'Resend OTP'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDisable2FAOtpOpen(false)}
+                            className="border border-neutral-300 bg-white py-2 px-3 text-[11px] font-bold uppercase"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                </div>
 
                 {/* Password & Email Reset Section */}
                 <div className="mt-10 pt-8 border-t border-neutral-200 max-w-md space-y-6">

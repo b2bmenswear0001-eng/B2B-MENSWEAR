@@ -102,6 +102,8 @@ export async function sendEmail(params: {
   }
 
   const from = fromEmail.includes('<') ? fromEmail : `B2B MENSWEAR <${fromEmail}>`;
+  const effectiveReplyTo =
+    params.replyTo || (!isResendSandboxSender() ? 'support@b2bmenswear.site' : undefined);
 
   try {
     const { data, error } = await client.emails.send({
@@ -109,7 +111,7 @@ export async function sendEmail(params: {
       to: [toEmail],
       subject: params.subject,
       html: params.html,
-      ...(params.replyTo ? { replyTo: params.replyTo } : {}),
+      ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
     });
 
     if (error) {
@@ -482,6 +484,125 @@ export async function sendRefundProcessedEmail(
           <strong>Details:</strong> ${safeDetail}
         </p>
       `
+    ),
+  });
+}
+
+export async function sendAuthOtpEmail(params: {
+  to: string;
+  code: string;
+  purpose: 'signup' | 'login_otp' | 'login_2fa' | 'enable_2fa' | 'disable_2fa' | 'password_reset';
+  customerName?: string;
+  expiresMinutes?: number;
+}): Promise<EmailSendResult> {
+  const expiresMinutes = params.expiresMinutes ?? 10;
+  const purposeMeta: Record<
+    typeof params.purpose,
+    { badge: string; heading: string; subject: string; intro: string }
+  > = {
+    signup: {
+      badge: 'Account Verification OTP',
+      heading: 'Verify Your Email to Create Account',
+      subject: `${params.code} is your B2B MENSWEAR account verification OTP`,
+      intro: 'Enter the 6-digit verification code below to complete creating your B2B MENSWEAR account:',
+    },
+    login_otp: {
+      badge: 'Email OTP Login',
+      heading: 'One-Time Sign In Verification Code',
+      subject: `${params.code} is your B2B MENSWEAR login OTP`,
+      intro: 'Use this one-time verification code to sign in to your B2B MENSWEAR account:',
+    },
+    login_2fa: {
+      badge: '2F-Verify Security Code',
+      heading: 'Two-Factor Login Verification (2F-Verify)',
+      subject: `${params.code} — B2B MENSWEAR 2F-Verify login code`,
+      intro:
+        'Your password was verified. Enter this 2F-Verify security code to finish signing in to your account:',
+    },
+    enable_2fa: {
+      badge: 'Enable 2F-Verify',
+      heading: 'Confirm Turning On 2F-Verify',
+      subject: `${params.code} — Confirm enabling 2F-Verify on B2B MENSWEAR`,
+      intro: 'Enter this code in your account settings to activate 2-Step Verification (2F-Verify):',
+    },
+    disable_2fa: {
+      badge: 'Disable 2F-Verify',
+      heading: 'Confirm Disabling 2F-Verify',
+      subject: `${params.code} — Confirm turning off 2F-Verify on B2B MENSWEAR`,
+      intro: 'Enter this verification code to turn off 2-Step Verification (2F-Verify) on your account:',
+    },
+    password_reset: {
+      badge: 'Password Reset OTP',
+      heading: 'Reset Your Account Password',
+      subject: `${params.code} — B2B MENSWEAR password reset OTP`,
+      intro: 'Enter this 6-digit OTP code along with your new password to reset access to your account:',
+    },
+  };
+
+  const meta = purposeMeta[params.purpose];
+  const greetingName = params.customerName ? ` ${escapeHtml(params.customerName)}` : '';
+
+  const bodyHtml = `
+    <p style="font-size:13px;color:#404040;margin:0 0 12px 0;">Hi${greetingName},</p>
+    <p style="font-size:13px;color:#404040;margin:0 0 18px 0;">${escapeHtml(meta.intro)}</p>
+    <div style="margin:18px 0;padding:18px;background-color:#0A0A0A;border-left:4px solid #E50914;text-align:center;">
+      <span style="display:block;font-size:10px;text-transform:uppercase;letter-spacing:2px;color:#a3a3a3;margin-bottom:6px;">VERIFICATION CODE</span>
+      <span style="font-family:Consolas,Monaco,monospace;font-size:32px;font-weight:900;letter-spacing:8px;color:#ffffff;">${escapeHtml(
+        params.code
+      )}</span>
+    </div>
+    <p style="font-size:12px;color:#525252;margin:14px 0 6px 0;">
+      This code expires in <strong>${expiresMinutes} minutes</strong> and can only be used once.
+    </p>
+    <p style="font-size:11px;color:#737373;margin:0;">
+      For your security, never share this OTP with anyone. If you did not request this email, please ignore it or secure your password immediately.
+    </p>
+  `;
+
+  return sendEmail({
+    to: params.to,
+    subject: meta.subject,
+    html: wrapEmailLayout(meta.heading, meta.badge, bodyHtml),
+  });
+}
+
+export async function send2FAStatusChangedEmail(params: {
+  to: string;
+  enabled: boolean;
+  customerName?: string;
+}): Promise<EmailSendResult> {
+  const greetingName = params.customerName ? ` ${escapeHtml(params.customerName)}` : '';
+  const subject = params.enabled
+    ? '2F-Verify Turned On for Your B2B MENSWEAR Account'
+    : '2F-Verify Turned Off on Your B2B MENSWEAR Account';
+
+  const bodyHtml = params.enabled
+    ? `
+      <p style="font-size:13px;color:#404040;">Hi${greetingName},</p>
+      <p style="font-size:13px;color:#404040;">
+        <strong>2-Step Verification (2F-Verify)</strong> is now <strong>ACTIVE</strong> on your B2B MENSWEAR account.
+      </p>
+      <p style="font-size:12px;color:#525252;padding:12px;background:#f0fdf4;border-left:3px solid #16a34a;">
+        From now on, signing in with your password will also require a 6-digit 2F-Verify OTP sent to your email.
+      </p>
+    `
+    : `
+      <p style="font-size:13px;color:#404040;">Hi${greetingName},</p>
+      <p style="font-size:13px;color:#404040;">
+        <strong>2-Step Verification (2F-Verify)</strong> has been <strong>turned off</strong> on your B2B MENSWEAR account.
+      </p>
+      <p style="font-size:12px;color:#525252;padding:12px;background:#fff7ed;border-left:3px solid #ea580c;">
+        We strongly recommend keeping 2F-Verify enabled from your Account Profile settings to protect your orders and personal details.
+      </p>
+    `;
+
+  return sendEmail({
+    to: params.to,
+    subject,
+    html: wrapEmailLayout(
+      params.enabled ? '2F-Verify Enabled' : '2F-Verify Disabled',
+      'Account Security',
+      bodyHtml
     ),
   });
 }
