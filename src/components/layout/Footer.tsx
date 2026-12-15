@@ -250,8 +250,18 @@ export const Footer = () => {
 
       {/* Bottom Copyright & Payment Methods */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 border-t border-neutral-900 flex flex-col md:flex-row items-center justify-between text-xs text-neutral-500 gap-4">
-        <div>
-          &copy; {new Date().getFullYear()} B2B MENS WEAR. All rights reserved. Crafted for the modern gentleman.
+        <div className="text-center md:text-left">
+          &copy; {new Date().getFullYear()} B2B MENS WEAR. All rights reserved. Crafted for the modern gentleman.{' '}
+          <span className="text-neutral-600">•</span>{' '}
+          Made by{' '}
+          <a
+            href="https://www.websmithlabs.site"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-neutral-300 font-semibold hover:text-white underline underline-offset-4 transition-colors"
+          >
+            WebSmithLabs
+          </a>
         </div>
         <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-3 gap-y-2 text-neutral-400">
           <span className="text-[10px] uppercase tracking-wider font-semibold">Payment Partners:</span>
